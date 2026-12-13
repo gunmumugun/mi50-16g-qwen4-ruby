@@ -24,6 +24,22 @@
 
 > 采样模式实测（`MTP=3, gap=4`）：`temperature=1.0` 思考约 **118.4 t/s**，`temperature=0.7` 代码约 **123.7 t/s**。
 
+### MTP 深度对比（2026-12-14 实测，`256k` 内存 KV，`temperature=0`）
+
+`MTP=2, GAP=0`（draft 2、固定深度）在多数深度下反而快于 `MTP=3, GAP=4`，本仓库默认已切换为前者：
+
+| 档位 | 实测输入 (`prompt_n`) | Prefill 速度 | Decode 速度 (`predicted_n`) | MTP 接受数/周期 | 对比 `MTP=3, GAP=4` Decode |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 短代码 | 34 | 171.9 tok/s | **135.4 tok/s** (800) | 1.60 | 134.3 tok/s (+1.1) |
+| 4K | 4,217 | 504.0 tok/s | **122.1 tok/s** (256) | 1.32 | 116.6 tok/s (+5.5) |
+| 16K | 16,572 | 509.7 tok/s | **125.8 tok/s** (256) | 1.45 | 121.3 tok/s (+4.5) |
+| 32K | 33,121 | 486.7 tok/s | **122.3 tok/s** (256) | 1.35 | 121.5 tok/s (+0.8) |
+| 64K | 65,640 | 435.3 tok/s | 117.6 tok/s (256) | 1.43 | 118.6 tok/s (-1.0) |
+| 128K | 131,310 | 387.8 tok/s | 105.6 tok/s (256) | 0.98 | 112.1 tok/s (-6.5) |
+| 200K | 205,048 | 362.8 tok/s | **103.8 tok/s** (256) | 1.15 | 前轮 240K 测得 101.3 tok/s |
+
+> 128K 深度下 `MTP=3, GAP=4` 仍占优；若主要在 128K 附近长上下文使用，可在配置中改回 `MTP="3"`、`MTP_GAP="4"`。
+
 ---
 
 ## 二、适用环境与硬件要求
@@ -159,7 +175,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 
 ### Step 5：一键启动并打开 WebUI
 ```bash
-# 命令行直接启动（默认 256K 内存 KV + MTP=3, gap=4，监听 0.0.0.0:18082）
+# 命令行直接启动（默认 256K 内存 KV + MTP=2, gap=0，监听 0.0.0.0:18082）
 ./scripts/ruby-qwen4-launcher.sh start
 
 # 或不带参数运行，打开交互式 TUI 菜单
@@ -193,9 +209,9 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
    - 检查本仓库 GitHub Releases 是否有匹配架构的 `g9-server`；有则下载到 `bin/g9-server` 并用 `SHA256SUMS` 校验 + `chmod +x`；CPU 不支持 AVX2 或无 Release 时运行 `./scripts/build-g9-server.sh` 自动编译（老 CPU 加 `RUBY_PORTABLE=ON`）。
 3. **定位或下载模型**：
    - 询问用户已有模型路径，或协助从 HuggingFace 下载 Part 1（`GSQ-RCO-IQ3_XXS`）+ Engram（`Q8_0` 或 `IQ4_NL`）并建好 `*-00002-of-00002.gguf` 软链接。
-   - 若原 GGUF 未打 2026-12-07 MTP 补丁，使用 `apply_mtp_patch.py --in-place` 升级（否则降级设 `MTP=2, MTP_GAP=0`）。
+   - 若原 GGUF 未打 2026-12-07 MTP 补丁，使用 `apply_mtp_patch.py --in-place` 升级（旧头接受率低，可先关闭 MTP 或减小深度）。
 4. **写入配置并启动**：
-   - 生成 `ruby-qwen4.conf`（设好 `MODEL_DIR`、`MODEL`，16GB 卡默认使用 `256k` 预设：`CTX=262144, KV=q8_0, KV_HOST=1, KV_SLOTS=4096, PCHUNK=128, FIT_SPARE_MB=128, FIT_EXTRA_MB=128, R4=0, MTP=3, MTP_GAP=4`）。
+   - 生成 `ruby-qwen4.conf`（设好 `MODEL_DIR`、`MODEL`，16GB 卡默认使用 `256k` 预设：`CTX=262144, KV=q8_0, KV_HOST=1, KV_SLOTS=4096, PCHUNK=128, FIT_SPARE_MB=128, FIT_EXTRA_MB=128, R4=0, MTP=2, MTP_GAP=0`）。
    - 执行 `./scripts/ruby-qwen4-launcher.sh check`，全部通过后执行 `./scripts/ruby-qwen4-launcher.sh start`。
 5. **端到端验收**：
    - `curl --noproxy '*' -sf http://127.0.0.1:18082/health` 返回 `{"status":"ok"}`。

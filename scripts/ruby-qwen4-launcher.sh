@@ -41,8 +41,8 @@ PCHUNK="128"
 FIT_SPARE_MB="128"
 FIT_EXTRA_MB="128"
 R4="0"
-MTP="3"
-MTP_GAP="4"
+MTP="2"
+MTP_GAP="0"
 SLOTS="1"
 API_KEY=""
 EXTRA_ENV=""
@@ -65,8 +65,8 @@ PCHUNK="${PCHUNK:-128}"
 FIT_SPARE_MB="${FIT_SPARE_MB:-128}"
 FIT_EXTRA_MB="${FIT_EXTRA_MB:-128}"
 R4="${R4:-0}"
-MTP="${MTP:-3}"
-MTP_GAP="${MTP_GAP:-4}"
+MTP="${MTP:-2}"
+MTP_GAP="${MTP_GAP:-0}"
 SLOTS="${SLOTS:-1}"
 API_KEY="${API_KEY:-}"
 EXTRA_ENV="${EXTRA_ENV:-}"
@@ -406,10 +406,10 @@ mtp_menu() {
     local p
     echo
     echo "════════════ MTP 投机解码设置 ════════════"
-    echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（自适应阈值，4 推荐）"
+    echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（0=固定深度推荐，4=自适应）"
     echo " 1) 设置 MTP 深度 ($MTP)"
     echo " 2) 设置 G9_MTP_GAP ($MTP_GAP)"
-    echo " 3) 推荐组合：MTP=3, GAP=4（12-07 新版 MTP 头最快）"
+    echo " 3) 推荐组合：MTP=2, GAP=0（2026-12-14 实测各深度普遍快于 MTP=3, GAP=4）"
     echo " 4) 关闭 MTP (MTP=0)"
     echo " 0) 返回"
     printf "请选择: "
@@ -417,7 +417,7 @@ mtp_menu() {
     case "$p" in
         1) MTP="$(ask_num "MTP 深度 (0..4)" "$MTP")" ;;
         2) MTP_GAP="$(ask_num "G9_MTP_GAP (0=固定深度, 4=自适应)" "$MTP_GAP")" ;;
-        3) MTP="3"; MTP_GAP="4" ;;
+        3) MTP="2"; MTP_GAP="0" ;;
         4) MTP="0"; MTP_GAP="0" ;;
         0) return ;;
         *) echo "⚠ 无效选择"; return ;;

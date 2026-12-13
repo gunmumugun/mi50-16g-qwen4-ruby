@@ -17,8 +17,9 @@ FIT_EXTRA_MB="128"
 R4="0"
 
 # 需配合 2026-12-07 新版 MTP 头（已打入 GGUF 或同目录放置独立 mtp-*.gguf）
-MTP="3"
-MTP_GAP="4"
+# 2026-12-14 实测：MTP=2, GAP=0 各深度普遍快于 MTP=3, GAP=4（128K 除外）
+MTP="2"
+MTP_GAP="0"
 SLOTS="1"
 
 # 可选：设置后所有 /v1 请求需带 "Authorization: Bearer <key>"（端口暴露到局域网时建议设置）。
