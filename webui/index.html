@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ruby WebUI · Qwen4 MI50</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #161922;
+    --panel-2: #1d2230;
+    --border: #2a3142;
+    --text: #e6e9f2;
+    --muted: #94a0b8;
+    --accent: #e11d48;
+    --accent-hover: #f43f5e;
+    --user-bg: #1f293d;
+    --code-bg: #0b0d13;
+    --think-bg: #141824;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .app { display: flex; height: 100vh; overflow: hidden; }
+
+  /* Sidebar */
+  .sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
+  .brand { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .brand-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); display: inline-block; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(34,197,94,.6); }
+  .new-btn { width: calc(100% - 24px); margin: 12px; padding: 9px 12px; background: var(--accent); color: #fff; border: 0; border-radius: 8px; font-weight: 600; cursor: pointer; }
+  .new-btn:hover { background: var(--accent-hover); }
+  .chat-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .chat-item { padding: 9px 10px; border-radius: 7px; cursor: pointer; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; font-size: 13px; }
+  .chat-item:hover { background: var(--panel-2); color: var(--text); }
+  .chat-item.active { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+  .chat-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .chat-del { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 4px; opacity: .6; }
+  .chat-del:hover { color: var(--accent); opacity: 1; }
+  .sys-box { padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  .sys-box div { margin: 2px 0; display: flex; justify-content: space-between; gap: 8px; }
+  .sys-box b { color: var(--text); font-weight: 600; }
+
+  /* Main */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .model-pill { font-size: 12px; background: var(--panel-2); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; color: var(--text); max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controls { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .controls input[type="number"] { width: 64px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .ctrl-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
+  .ctrl-btn:hover { border-color: var(--accent); }
+
+  /* Messages */
+  .messages { flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 520px; }
+  .empty h2 { color: var(--text); margin-bottom: 8px; }
+  .msg { max-width: 900px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
+  .msg.user { align-items: flex-end; }
+  .bubble { padding: 12px 16px; border-radius: 12px; word-break: break-word; overflow-wrap: anywhere; }
+  .msg.user .bubble { background: var(--user-bg); border: 1px solid #2d3b55; max-width: 85%; white-space: pre-wrap; }
+  .msg.assistant .bubble { background: var(--panel); border: 1px solid var(--border); width: 100%; }
+
+  /* Thinking block */
+  details.think { background: var(--think-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; margin-bottom: 10px; }
+  details.think summary { padding: 7px 12px; cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+  details.think pre.think-body { margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--border); white-space: pre-wrap; font-family: inherit; font-size: 12.5px; color: #b4bfd6; max-height: 360px; overflow-y: auto; }
+
+  /* Markdown content */
+  .md p { margin: 0 0 10px; }
+  .md p:last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3 { margin: 14px 0 8px; line-height: 1.3; }
+  .md ul, .md ol { margin: 6px 0 10px; padding-left: 22px; }
+  .md code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  .code-wrap { margin: 10px 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); }
+  .code-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 10px; background: #141824; border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+  .copy-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 5px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+  .copy-btn:hover { border-color: var(--accent); }
+  .code-wrap pre { margin: 0; padding: 12px; overflow-x: auto; }
+  .code-wrap pre code { background: none; padding: 0; font-size: 12.5px; line-height: 1.5; }
+
+  .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; padding: 0 4px; align-items: center; }
+  .meta .spd { color: #38bdf8; font-weight: 600; }
+
+  /* Composer */
+  .composer-wrap { padding: 12px 24px 18px; border-top: 1px solid var(--border); background: var(--panel); }
+  .composer { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  textarea { flex: 1; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 11px 14px; font: inherit; resize: none; min-height: 46px; max-height: 200px; outline: none; }
+  textarea:focus { border-color: var(--accent); }
+  .send-btn { padding: 11px 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; min-width: 78px; }
+  .send-btn:hover { background: var(--accent-hover); }
+  .send-btn.stop { background: #dc2626; }
+  .sys-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.6); align-items: center; justify-content: center; z-index: 50; }
+  .sys-modal.show { display: flex; }
+  .sys-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; width: min(560px, 92vw); display: flex; flex-direction: column; gap: 10px; }
+  .sys-card textarea { min-height: 120px; width: 100%; }
+  .sys-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  @media (max-width: 760px) { .sidebar { display: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title"><span class="dot" id="statusDot"></span>Ruby · MI50</div>
+      <span style="font-size:11px;color:var(--muted)">gfx906</span>
+    </div>
+    <button class="new-btn" id="newChatBtn">+ 新对话</button>
+    <div class="chat-list" id="chatList"></div>
+    <div class="sys-box" id="sysBox">
+      <div><span>状态</span><b id="stHealth">检测中...</b></div>
+      <div><span>上下文</span><b id="stCtx">-</b></div>
+      <div><span>KV 模式</span><b id="stKv">-</b></div>
+      <div><span>显存</span><b id="stVram">-</b></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="model-pill" id="modelName">加载模型信息...</div>
+      <div class="controls">
+        <label title="Qwen4 深度思考开关"><input type="checkbox" id="optThink" checked /> 思考</label>
+        <label>温度 <input type="number" id="optTemp" value="0.7" min="0" max="2" step="0.1" /></label>
+        <label>最大生成 <input type="number" id="optMax" value="4096" min="64" max="32768" step="256" /></label>
+        <button class="ctrl-btn" id="sysPromptBtn">系统提示词</button>
+        <button class="ctrl-btn" id="regenBtn">重新生成</button>
+      </div>
+    </header>
+
+    <section class="messages" id="messages"></section>
+
+    <footer class="composer-wrap">
+      <div class="composer">
+        <textarea id="inputBox" rows="1" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button class="send-btn" id="sendBtn">发送</button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<div class="sys-modal" id="sysModal">
+  <div class="sys-card">
+    <div style="font-weight:600">System Prompt（系统提示词）</div>
+    <textarea id="sysPromptInput" placeholder="留空表示不设系统提示词"></textarea>
+    <div class="sys-actions">
+      <button class="ctrl-btn" id="sysCancel">取消</button>
+      <button class="send-btn" id="sysSave" style="padding:7px 14px">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const STORE_KEY = "ruby_webui_chats_v1";
+const SYS_KEY = "ruby_webui_sysprompt_v1";
+let chats = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
+let activeId = chats[0]?.id || null;
+let modelId = "qwen4";
+let abortCtrl = null;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function renderMarkdown(src) {
+  if (!src) return "";
+  const blocks = [];
+  let text = src.replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = blocks.length;
+    blocks.push({ lang: lang || "text", code });
+    return `\u0000CODE${idx}\u0000`;
+  });
+  text = esc(text);
+  // Inline code
+  text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  // Headings
+  text = text.replace(/^### (.*)$/gm, "<h3>$1</h3>");
+  text = text.replace(/^## (.*)$/gm, "<h2>$1</h2>");
+  text = text.replace(/^# (.*)$/gm, "<h1>$1</h1>");
+  // Bold / italic
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  // Lists
+  text = text.replace(/(?:^[-*] .+(?:\n|$))+/gm, (m) => {
+    const items = m.trim().split("\n").map(l => `<li>${l.replace(/^[-*] /, "")}</li>`).join("");
+    return `<ul>${items}</ul>`;
+  });
+  // Paragraphs
+  text = text.split(/\n{2,}/).map(p => {
+    p = p.trim();
+    if (!p) return "";
+    if (/^<(h[1-3]|ul|ol|pre|div)|\u0000CODE\d+\u0000/.test(p)) return p;
+    return `<p>${p.replace(/\n/g, "<br/>")}</p>`;
+  }).join("");
+  // Restore code blocks
+  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => {
+    const b = blocks[Number(i)];
+    const cid = "c_" + Math.random().toString(36).slice(2, 9);
+    return `<div class="code-wrap"><div class="code-head"><span>${esc(b.lang)}</span><button class="copy-btn" data-copy="${cid}">复制</button></div><pre><code id="${cid}">${esc(b.code)}</code></pre></div>`;
+  });
+  return text;
+}
+
+function saveChats() { localStorage.setItem(STORE_KEY, JSON.stringify(chats.slice(0, 40))); }
+function currentChat() { return chats.find(c => c.id === activeId); }
+
+function ensureChat() {
+  if (!currentChat()) {
+    const c = { id: Date.now().toString(36), title: "新对话", messages: [] };
+    chats.unshift(c);
+    activeId = c.id;
+    saveChats();
+  }
+  return currentChat();
+}
+
+function renderSidebar() {
+  const el = $("chatList");
+  el.innerHTML = chats.map(c => `
+    <div class="chat-item ${c.id === activeId ? 'active' : ''}" data-id="${c.id}">
+      <span>${esc(c.title || "新对话")}</span>
+      <button class="chat-del" data-del="${c.id}" title="删除">×</button>
+    </div>
+  `).join("");
+  el.querySelectorAll(".chat-item").forEach(item => {
+    item.onclick = (e) => {
+      if (e.target.dataset.del) {
+        chats = chats.filter(x => x.id !== e.target.dataset.del);
+        if (activeId === e.target.dataset.del) activeId = chats[0]?.id || null;
+        saveChats(); renderSidebar(); renderMessages(); return;
+      }
+      activeId = item.dataset.id;
+      renderSidebar(); renderMessages();
+    };
+  });
+}
+
+function renderMessages() {
+  const box = $("messages");
+  const chat = currentChat();
+  if (!chat || !chat.messages.length) {
+    box.innerHTML = `<div class="empty"><h2>Ruby · Qwen4-35B-A3B (16GB MI50)</h2><p>已直连本地 Ruby 推理引擎（256K 内存 KV · MTP=3 · ~120–135 tok/s）。<br/>直接发消息即可开始对话，支持流式思考过程折叠与实时速度监控。</p></div>`;
+    return;
+  }
+  box.innerHTML = chat.messages.map((m, idx) => {
+    if (m.role === "user") {
+      return `<div class="msg user"><div class="bubble">${esc(m.content)}</div></div>`;
+    }
+    const thinkHtml = m.reasoning
+      ? `<details class="think" ${m.streaming && !m.content ? 'open' : ''}><summary>思考过程${m.streaming && !m.content ? '（思考中...）' : `（${m.reasoning.length} 字）`}</summary><pre class="think-body">${esc(m.reasoning)}</pre></details>`
+      : "";
+    const metaHtml = m.meta
+      ? `<div class="meta"><span class="spd">${m.meta.tps ? m.meta.tps.toFixed(1) + ' tok/s' : ''}</span>${m.meta.mtp ? `<span>MTP +${m.meta.mtp.toFixed(2)}/cyc</span>` : ''}${m.meta.promptMs ? `<span>首字 ${m.meta.promptMs.toFixed(0)} ms</span>` : ''}${m.meta.tokens ? `<span>${m.meta.tokens} tokens</span>` : ''}</div>`
+      : "";
+    return `<div class="msg assistant" data-idx="${idx}"><div class="bubble">${thinkHtml}<div class="md">${renderMarkdown(m.content || (m.streaming ? "" : "（空回复）"))}</div></div>${metaHtml}</div>`;
+  }).join("");
+  box.querySelectorAll(".copy-btn").forEach(btn => {
+    btn.onclick = () => {
+      const codeEl = document.getElementById(btn.dataset.copy);
+      if (codeEl) navigator.clipboard.writeText(codeEl.textContent).then(() => {
+        btn.textContent = "已复制"; setTimeout(() => btn.textContent = "复制", 1200);
+      });
+    };
+  });
+  box.scrollTop = box.scrollHeight;
+}
+
+async function pollStatus() {
+  try {
+    const [mRes, metRes] = await Promise.all([
+      fetch("/v1/models"), fetch("/metrics")
+    ]);
+    if (mRes.ok) {
+      const d = await mRes.json();
+      const first = d.data?.[0];
+      if (first) {
+        modelId = first.id;
+        $("modelName").textContent = first.id;
+        $("modelName").title = first.id;
+      }
+      $("statusDot").classList.add("ok");
+      $("stHealth").textContent = "在线";
+    }
+    if (metRes.ok) {
+      const txt = await metRes.text();
+      const grab = (k) => { const m = txt.match(new RegExp(`^${k}\\s+([\\d.eE+-]+)`, "m")); return m ? Number(m[1]) : null; };
+      const ctx = grab("ruby_ctx_tokens");
+      const kvh = grab("ruby_kv_host");
+      const vu = grab("ruby_vram_used_bytes");
+      const vt = grab("ruby_vram_total_bytes");
+      if (ctx) $("stCtx").textContent = Math.round(ctx / 1024) + "K";
+      if (kvh !== null) $("stKv").textContent = kvh ? "Host KV (q8_0)" : "VRAM KV (q8_0)";
+      if (vu && vt) $("stVram").textContent = `${(vu/1e9).toFixed(1)} / ${(vt/1e9).toFixed(1)} GB`;
+    }
+  } catch {
+    $("statusDot").classList.remove("ok");
+    $("stHealth").textContent = "连接中...";
+  }
+}
+
+async function sendMessage(isRegen = false) {
+  if (abortCtrl) { abortCtrl.abort(); return; }
+  const input = $("inputBox");
+  const chat = ensureChat();
+  if (!isRegen) {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = ""; input.style.height = "auto";
+    if (!chat.messages.length) chat.title = text.slice(0, 26);
+    chat.messages.push({ role: "user", content: text });
+  } else {
+    if (!chat.messages.length) return;
+  }
+  const assistantMsg = { role: "assistant", reasoning: "", content: "", streaming: true, meta: null };
+  chat.messages.push(assistantMsg);
+  renderSidebar(); renderMessages();
+
+  const reqMsgs = [];
+  const sysPrompt = (localStorage.getItem(SYS_KEY) || "").trim();
+  if (sysPrompt) reqMsgs.push({ role: "system", content: sysPrompt });
+  for (const m of chat.messages.slice(0, -1)) {
+    reqMsgs.push({ role: m.role, content: m.content });
+  }
+
+  const payload = {
+    model: modelId,
+    messages: reqMsgs,
+    stream: true,
+    temperature: Number($("optTemp").value || 0.7),
+    max_tokens: Number($("optMax").value || 4096),
+  };
+  if (!$("optThink").checked) {
+    payload.chat_template_kwargs = { enable_thinking: false };
+  }
+
+  abortCtrl = new AbortController();
+  const btn = $("sendBtn");
+  btn.textContent = "停止"; btn.classList.add("stop");
+  const t0 = performance.now();
+
+  try {
+    const res = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: abortCtrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let lastRender = 0;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(dataStr);
+          const delta = obj.choices?.[0]?.delta;
+          if (delta) {
+            if (delta.reasoning_content) assistantMsg.reasoning += delta.reasoning_content;
+            if (delta.content) assistantMsg.content += delta.content;
+          }
+          if (obj.timings) {
+            assistantMsg.meta = {
+              tps: obj.timings.predicted_per_second,
+              mtp: obj.timings.draft_accepted_per_cycle,
+              promptMs: obj.timings.prompt_ms,
+              tokens: obj.timings.predicted_n,
+            };
+          }
+        } catch {}
+      }
+      const now = performance.now();
+      if (now - lastRender > 50) { renderMessages(); lastRender = now; }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      assistantMsg.content += `\n\n[请求错误: ${e.message}]`;
+    }
+  } finally {
+    assistantMsg.streaming = false;
+    if (!assistantMsg.meta && assistantMsg.content) {
+      assistantMsg.meta = { promptMs: performance.now() - t0 };
+    }
+    abortCtrl = null;
+    btn.textContent = "发送"; btn.classList.remove("stop");
+    saveChats(); renderMessages(); pollStatus();
+  }
+}
+
+$("sendBtn").onclick = () => sendMessage();
+$("newChatBtn").onclick = () => {
+  if (abortCtrl) abortCtrl.abort();
+  const c = { id: Date.now().toString(36), title: "新对话", messages: [] };
+  chats.unshift(c); activeId = c.id; saveChats(); renderSidebar(); renderMessages(); $("inputBox").focus();
+};
+$("regenBtn").onclick = () => {
+  const chat = currentChat();
+  if (!chat || !chat.messages.length || abortCtrl) return;
+  if (chat.messages[chat.messages.length - 1].role === "assistant") chat.messages.pop();
+  const lastUser = chat.messages[chat.messages.length - 1];
+  if (lastUser && lastUser.role === "user") sendMessage(true);
+};
+$("inputBox").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+});
+$("inputBox").addEventListener("input", function () {
+  this.style.height = "auto";
+  this.style.height = Math.min(this.scrollHeight, 200) + "px";
+});
+$("sysPromptBtn").onclick = () => {
+  $("sysPromptInput").value = localStorage.getItem(SYS_KEY) || "";
+  $("sysModal").classList.add("show");
+};
+$("sysCancel").onclick = () => $("sysModal").classList.remove("show");
+$("sysSave").onclick = () => {
+  localStorage.setItem(SYS_KEY, $("sysPromptInput").value);
+  $("sysModal").classList.remove("show");
+};
+
+renderSidebar(); renderMessages(); pollStatus();
+setInterval(pollStatus, 8000);
+</script>
+</body>
+</html>

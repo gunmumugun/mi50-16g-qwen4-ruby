@@ -1,0 +1,15 @@
+# Compiled binary (>100MB, upload to GitHub Releases instead of git)
+bin/g9-server
+g9-server
+*.tar.gz
+*.sha256
+
+# Local user config & runtime files
+ruby-qwen4.conf
+models/
+build/
+tmp/
+*.gguf
+*.bin
+__pycache__/
+*.pyc

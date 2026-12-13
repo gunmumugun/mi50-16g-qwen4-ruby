@@ -1,0 +1,525 @@
+#!/usr/bin/env bash
+# ============================================================
+# AMD MI50 / Radeon Pro VII 16GB (gfx906) —— Qwen4-35B-A3B Ruby 启动器
+#
+# 特性：
+#   - 复用官方镜像 ghcr.io/g0ldd1/ruby-gfx906:latest
+#   - 挂载 16GB 解封定制版 bin/g9-server + 容器内置离线 WebUI (同端口聊天+API)
+#   - 默认 256K 内存 KV（显存仅占 ~16.2/17.2 GB，实测 ~120-135 tok/s）
+#
+# 用法：
+#   ./scripts/ruby-qwen4-launcher.sh                          # 交互式菜单
+#   ./scripts/ruby-qwen4-launcher.sh start|stop|restart       # 启动 / 停止 / 重启
+#   ./scripts/ruby-qwen4-launcher.sh status|logs|cmd          # 状态 / 日志 / 完整命令
+#   ./scripts/ruby-qwen4-launcher.sh 64k|80k|128k|256k|512k   # 切换预设并保存
+#   ./scripts/ruby-qwen4-launcher.sh check                    # 环境预检（不启动）
+# ============================================================
+
+set -u
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONF="${RUBY_QWEN4_CONF:-$REPO_DIR/ruby-qwen4.conf}"
+
+CONTAINER_NAME="ruby-qwen4"
+# 默认锁定实测通过的上游镜像 digest：bin/g9-server 动态链接镜像内 ROCm/LLVM 的精确版本，
+# 浮动的 :latest 一旦更新就可能出现 .so 找不到 / 行为不一致。
+IMAGE="${IMAGE:-ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993}"
+CUSTOM_BIN="${CUSTOM_BIN:-$REPO_DIR/bin/g9-server}"
+WEBUI_DIR="${WEBUI_DIR:-$REPO_DIR/webui}"
+
+MODEL_DIR="${MODEL_DIR:-$REPO_DIR/models}"
+MODEL="${MODEL:-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf}"
+
+HOST="0.0.0.0"
+PORT="18082"
+
+CTX="262144"
+KV="q8_0"
+KV_HOST="1"
+KV_SLOTS="4096"
+PCHUNK="128"
+FIT_SPARE_MB="128"
+FIT_EXTRA_MB="128"
+R4="0"
+MTP="3"
+MTP_GAP="4"
+SLOTS="1"
+API_KEY=""
+EXTRA_ENV=""
+EXTRA_ARGS=""
+
+if [[ -f "$CONF" ]]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+fi
+
+MODEL_DIR="${MODEL_DIR:-$REPO_DIR/models}"
+MODEL="${MODEL:-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf}"
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-18082}"
+CTX="${CTX:-262144}"
+KV="${KV:-q8_0}"
+KV_HOST="${KV_HOST:-1}"
+KV_SLOTS="${KV_SLOTS:-4096}"
+PCHUNK="${PCHUNK:-128}"
+FIT_SPARE_MB="${FIT_SPARE_MB:-128}"
+FIT_EXTRA_MB="${FIT_EXTRA_MB:-128}"
+R4="${R4:-0}"
+MTP="${MTP:-3}"
+MTP_GAP="${MTP_GAP:-4}"
+SLOTS="${SLOTS:-1}"
+API_KEY="${API_KEY:-}"
+EXTRA_ENV="${EXTRA_ENV:-}"
+EXTRA_ARGS="${EXTRA_ARGS:-}"
+
+pause_screen() { echo; read -r -p "按 Enter 继续..." _ || true; }
+
+ask() {
+    local prompt="$1" default="$2" val=""
+    read -r -p "$prompt [$default]: " val || true
+    [[ -z "$val" ]] && printf "%s" "$default" || printf "%s" "$val"
+}
+
+ask_num() {
+    local prompt="$1" default="$2" val
+    while true; do
+        val="$(ask "$prompt" "$default")"
+        if [[ "$val" =~ ^[0-9]+$ ]]; then printf "%s" "$val"; return; fi
+        echo "请输入数字" >&2
+    done
+}
+
+vram_line() {
+    local used=0 total=0 free=0 p
+    for p in /sys/class/drm/card*/device/mem_info_vram_used; do
+        [[ -r "$p" ]] || continue
+        used="$(cat "$p" 2>/dev/null || echo 0)"
+        total="$(cat "${p%_used}_total" 2>/dev/null || echo 0)"
+        break
+    done
+    if [[ "$total" == "0" ]]; then echo "  VRAM    : 无法读取 sysfs"; return; fi
+    free=$(( total - used ))
+    awk -v u="$used" -v f="$free" -v t="$total" 'BEGIN {
+        printf "  VRAM    : 已用 %.2f GiB / %.2f GiB（余 %.2f GiB）\n", u/1073741824, t/1073741824, f/1073741824
+    }'
+}
+
+ram_line() {
+    free -h 2>/dev/null | awk 'NR==2 { printf "  RAM     : 已用 %s / %s（可用 %s）\n", $3, $2, $7 }'
+}
+
+is_running() {
+    [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" == "true" ]]
+}
+
+save_conf() {
+    cat > "$CONF" <<EOF
+# ruby-qwen4-launcher 配置 ($(date '+%F %T'))
+MODEL_DIR="$MODEL_DIR"
+MODEL="$MODEL"
+HOST="$HOST"
+PORT="$PORT"
+CTX="$CTX"
+KV="$KV"
+KV_HOST="$KV_HOST"
+KV_SLOTS="$KV_SLOTS"
+PCHUNK="$PCHUNK"
+FIT_SPARE_MB="$FIT_SPARE_MB"
+FIT_EXTRA_MB="$FIT_EXTRA_MB"
+R4="$R4"
+MTP="$MTP"
+MTP_GAP="$MTP_GAP"
+SLOTS="$SLOTS"
+API_KEY="$API_KEY"
+EXTRA_ENV="$EXTRA_ENV"
+EXTRA_ARGS="$EXTRA_ARGS"
+EOF
+    chmod 600 "$CONF" 2>/dev/null || true
+}
+
+apply_preset() {
+    case "$1" in
+        64k|65536)   CTX="65536";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        80k|81920)   CTX="81920";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; FIT_SPARE_MB="96";  FIT_EXTRA_MB="96"  ;;
+        128k|131072) CTX="131072"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        256k|262144) CTX="262144"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        *) echo "未知预设：$1（可选：64k | 80k | 128k | 256k | 512k）" >&2; return 1 ;;
+    esac
+    save_conf
+    echo "✔ 已切换预设：$1 (CTX=$CTX, KV=$KV, KV_HOST=$KV_HOST, PCHUNK=$PCHUNK, MTP=$MTP, GAP=$MTP_GAP)"
+}
+
+build_cmd() {
+    local render_gid
+    render_gid="$(getent group render | cut -d: -f3)"
+    DOCKER_CMD=(
+        docker run -d --name "$CONTAINER_NAME"
+        --device=/dev/kfd --device=/dev/dri
+        --group-add video
+    )
+    # 部分发行版没有 render 组（老内核 / 非 Ubuntu），此时只加 video 组
+    [[ -n "$render_gid" ]] && DOCKER_CMD+=( --group-add "$render_gid" )
+    DOCKER_CMD+=(
+        --security-opt seccomp=unconfined
+        -p "${HOST}:${PORT}:8080"
+        -v "${MODEL_DIR}:/models:ro"
+        -v "${CUSTOM_BIN}:/usr/local/bin/g9-server:ro"
+        -v "${WEBUI_DIR}:/opt/ruby-webui:ro"
+        --entrypoint /opt/ruby-webui/entrypoint.sh
+        -e "MODEL=${MODEL}"
+        -e "CTX=${CTX}"
+        -e "KV=${KV}"
+        -e "SLOTS=${SLOTS}"
+        -e "MTP=${MTP}"
+        -e "G9_MTP_GAP=${MTP_GAP}"
+        -e "G9_R4=${R4}"
+        -e "G9_PCHUNK=${PCHUNK}"
+        -e "G9_FIT_SPARE_MB=${FIT_SPARE_MB}"
+        -e "G9_FIT_EXTRA_MB=${FIT_EXTRA_MB}"
+    )
+    [[ "$KV_HOST" == "1" ]] && DOCKER_CMD+=( -e "G9_KV_HOST=1" -e "G9_KV_SLOTS=${KV_SLOTS}" )
+    [[ -n "$EXTRA_ARGS" ]]  && DOCKER_CMD+=( -e "ARGS=${EXTRA_ARGS}" )
+    [[ -n "$API_KEY" ]]     && DOCKER_CMD+=( -e "API_KEY=${API_KEY}" )
+    if [[ -n "$EXTRA_ENV" ]]; then
+        local -a _ee=()
+        read -r -a _ee <<< "$EXTRA_ENV"
+        for kv in "${_ee[@]}"; do DOCKER_CMD+=( -e "$kv" ); done
+    fi
+    DOCKER_CMD+=( "$IMAGE" )
+}
+
+# 检查文件在容器内是否可见：容器只挂载 MODEL_DIR，绝对路径软链接或指向目录外的软链接在容器内会失效
+check_in_model_dir() {
+    local f="$1" tgt real mdir
+    [[ -L "$f" ]] || return 0
+    tgt="$(readlink "$f")"
+    real="$(readlink -f "$f")"
+    mdir="$(readlink -f "$MODEL_DIR")"
+    if [[ "$tgt" == /* ]]; then
+        echo "✖ $f 是绝对路径软链接（-> $tgt），容器内无法解析。" >&2
+        echo "  请在模型目录内改用相对软链接：cd \"$MODEL_DIR\" && ln -sf <文件名> $(basename "$f")" >&2
+        return 1
+    fi
+    if [[ "$real" != "$mdir"/* ]]; then
+        echo "✖ $f 指向模型目录之外（-> $real），容器内不可见；请把目标文件移入 $MODEL_DIR。" >&2
+        return 1
+    fi
+}
+
+preflight() {
+    local rc=0 i n base part
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "✖ 未安装 Docker（安装方法见 README 第四节 Step 1）" >&2; return 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        echo "✖ 当前用户无法访问 Docker 守护进程（是否已执行 usermod -aG docker 并重新登录？）" >&2; return 1
+    fi
+    if [[ ! -e /dev/kfd ]]; then
+        echo "✖ 未找到 /dev/kfd：amdgpu 内核驱动未加载，或机器上没有 AMD GPU" >&2; rc=1
+    fi
+    if [[ ! -x "$CUSTOM_BIN" ]]; then
+        echo "✖ 找不到定制二进制：$CUSTOM_BIN" >&2
+        echo "  请从 GitHub Releases 下载 g9-server 放入 $REPO_DIR/bin/g9-server，或运行 ./scripts/build-g9-server.sh 编译。" >&2
+        rc=1
+    fi
+    if [[ ! -f "${WEBUI_DIR}/entrypoint.sh" ]]; then
+        echo "✖ 找不到 WebUI：${WEBUI_DIR}/entrypoint.sh" >&2; rc=1
+    fi
+    if [[ ! -e "${MODEL_DIR}/${MODEL}" ]]; then
+        echo "✖ 找不到模型文件：${MODEL_DIR}/${MODEL}" >&2
+        echo "  请在 $CONF 中配置 MODEL_DIR 与 MODEL，或通过菜单 4 选择模型。" >&2
+        return 1
+    fi
+    check_in_model_dir "${MODEL_DIR}/${MODEL}" || rc=1
+    # 分片模型（Qwen4 的第 2 片是 Engram / n-gram 表）必须全部存在于同目录
+    if [[ "$MODEL" =~ ^(.*)-00001-of-([0-9]{5})\.gguf$ ]]; then
+        base="${BASH_REMATCH[1]}"; n=$((10#${BASH_REMATCH[2]}))
+        for ((i=2; i<=n; i++)); do
+            part="$(printf '%s-%05d-of-%05d.gguf' "$base" "$i" "$n")"
+            if [[ ! -e "${MODEL_DIR}/${part}" ]]; then
+                echo "✖ 缺少分片：${MODEL_DIR}/${part}" >&2
+                echo "  Qwen4 的第 2 片为 Engram（ngram）表，请下载后在模型目录内建立相对软链接（README 第三节第 3 步）。" >&2
+                rc=1
+            else
+                check_in_model_dir "${MODEL_DIR}/${part}" || rc=1
+            fi
+        done
+    fi
+    if [[ -z "$API_KEY" && "$HOST" != "127.0.0.1" && "$HOST" != "localhost" ]]; then
+        echo "⚠ 正在监听 ${HOST}:${PORT} 且未设置 API_KEY，局域网内任何人都可调用。仅本机使用可在配置中设 HOST=\"127.0.0.1\"。" >&2
+    fi
+    return $rc
+}
+
+start_server() {
+    preflight || return 1
+    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    build_cmd
+    if ! "${DOCKER_CMD[@]}" >/dev/null; then
+        echo "✖ docker run 启动失败" >&2
+        return 1
+    fi
+    echo "✔ 已启动容器 $CONTAINER_NAME (CTX=$CTX, KV=$KV, KV_HOST=$KV_HOST, MTP=$MTP, GAP=$MTP_GAP)"
+    echo "  等待模型加载就绪..."
+    local i st
+    for ((i=1; i<=180; i++)); do
+        st="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo gone)"
+        if [[ "$st" != "running" ]]; then
+            echo; echo "✖ 容器异常退出，日志如下："
+            docker logs "$CONTAINER_NAME" 2>&1 | tail -n 30
+            return 1
+        fi
+        if curl -sf --noproxy '*' --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+            echo
+            echo "✔ Ruby 已就绪！"
+            echo "  WebUI 直达：http://127.0.0.1:${PORT}/"
+            echo "  API 接口  ：http://127.0.0.1:${PORT}/v1 (Open WebUI: http://host.docker.internal:${PORT}/v1)"
+            docker logs "$CONTAINER_NAME" 2>&1 | grep -E "fit:|host KV:|VRAM |on http://" || true
+            return 0
+        fi
+        printf "\r  加载中... %3d s" "$i"
+        sleep 1
+    done
+    echo; echo "⚠ 等待超时，请查看日志：docker logs $CONTAINER_NAME"
+    return 1
+}
+
+stop_server() {
+    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"; then
+        docker rm -f "$CONTAINER_NAME" >/dev/null
+        echo "✔ 已停止并移除 $CONTAINER_NAME"
+    else
+        echo "容器 $CONTAINER_NAME 当前未运行"
+    fi
+}
+
+show_status_banner() {
+    echo
+    if is_running; then
+        local code
+        code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)"
+        if [[ "$code" == "200" ]]; then
+            echo "状态：● 运行中 [已就绪 HTTP 200] (容器: $CONTAINER_NAME)"
+        else
+            echo "状态：● 运行中 [加载中 HTTP ${code:-000}] (容器: $CONTAINER_NAME)"
+        fi
+        echo "WebUI 直达：http://127.0.0.1:${PORT}/"
+        echo "OpenAI API：http://127.0.0.1:${PORT}/v1 (容器内 http://host.docker.internal:${PORT}/v1)"
+    else
+        echo "状态：○ 已停止 (容器: $CONTAINER_NAME)"
+    fi
+    echo
+}
+
+show_status() {
+    echo "════════════ Ruby Qwen4 状态 ════════════"
+    docker ps -a --filter "name=^/${CONTAINER_NAME}$" --format '容器: {{.Names}} | 状态: {{.Status}} | 端口: {{.Ports}}' || true
+    echo "配置: CTX=$CTX | KV=$KV | KV_HOST=$KV_HOST | PCHUNK=$PCHUNK | MTP=$MTP(gap=$MTP_GAP)"
+    vram_line
+    ram_line
+    if curl -sf --noproxy '*' --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+        echo "健康: ● HTTP 200 就绪 (WebUI: http://127.0.0.1:${PORT}/)"
+        curl -sS --noproxy '*' --max-time 2 "http://127.0.0.1:${PORT}/metrics" 2>/dev/null \
+            | grep -E '^(ruby_ctx_tokens|ruby_kv_host|ruby_vram_used_bytes|ruby_vram_total_bytes) ' || true
+    else
+        echo "健康: ○ 未就绪"
+    fi
+}
+
+open_webui() {
+    if command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 &
+        echo "✔ 已尝试打开内置 WebUI：http://127.0.0.1:${PORT}/"
+    else
+        echo "请手动打开：http://127.0.0.1:${PORT}/"
+    fi
+}
+
+select_model_menu() {
+    local -a dirs=( "$MODEL_DIR" "$REPO_DIR/models" "$HOME/models" )
+    local -a files=()
+    local -A seen=()
+    local d f bn choice i
+    for d in "${dirs[@]}"; do
+        [[ -d "$d" ]] || continue
+        while IFS= read -r f; do
+            [[ -n "${seen[$f]:-}" ]] && continue
+            seen["$f"]=1
+            bn="${f##*/}"
+            [[ "$bn" =~ -([0-9]{5})-of-[0-9]{5}\.gguf$ ]] && [[ "${BASH_REMATCH[1]}" != "00001" ]] && continue
+            [[ "$bn" =~ -ngram-.*\.gguf$ ]] && continue
+            files+=( "$f" )
+        done < <(find "$d" -maxdepth 2 -type f -iname "*.gguf" 2>/dev/null | sort)
+    done
+    echo
+    echo "════════════ 选择模型 ════════════"
+    for i in "${!files[@]}"; do echo " $((i + 1))) ${files[$i]}"; done
+    echo " m) 手动输入模型完整路径"
+    echo " 0) 返回"
+    printf "请选择: "
+    IFS= read -r choice || return
+    [[ "$choice" == "0" ]] && return
+    if [[ "$choice" == "m" || "$choice" == "M" ]]; then
+        f="$(ask "输入 GGUF 完整路径" "${MODEL_DIR}/${MODEL}")"
+        if [[ -f "$f" ]]; then
+            MODEL_DIR="$(dirname "$f")"; MODEL="$(basename "$f")"; save_conf
+            echo "✔ 已选择：$MODEL_DIR/$MODEL"
+        else
+            echo "✖ 文件不存在：$f"
+        fi
+    elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#files[@]} )); then
+        f="${files[$((choice - 1))]}"
+        MODEL_DIR="$(dirname "$f")"; MODEL="$(basename "$f")"; save_conf
+        echo "✔ 已选择：$MODEL_DIR/$MODEL"
+    else
+        echo "⚠ 无效选择"
+    fi
+}
+
+preset_menu() {
+    local p
+    echo
+    echo "════════════ 上下文预设 ════════════"
+    echo " 1)  64K  纯显存 KV (KV=q8_0, KV_HOST=0, 显存 ~16.8/17.2 GB)"
+    echo " 2)  80K  纯显存 KV (KV=q8_0, KV_HOST=0, 显存极限 ~17.0/17.2 GB)"
+    echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.1 GB / 内存KV 1.9 GB)"
+    echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.2 GB / 内存KV 3.9 GB) ← 推荐默认"
+    echo " 5) 512K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.4 GB / 内存KV 7.8 GB)"
+    echo " 6) 自定义 CTX 数值"
+    echo " 0) 返回"
+    printf "请选择: "
+    IFS= read -r p || return
+    case "$p" in
+        1) apply_preset 64k ;;
+        2) apply_preset 80k ;;
+        3) apply_preset 128k ;;
+        4) apply_preset 256k ;;
+        5) apply_preset 512k ;;
+        6) CTX="$(ask_num "输入上下文大小 (CTX)" "$CTX")"; save_conf; echo "✔ CTX=$CTX" ;;
+        0) return ;;
+        *) echo "⚠ 无效选择" ;;
+    esac
+}
+
+mtp_menu() {
+    local p
+    echo
+    echo "════════════ MTP 投机解码设置 ════════════"
+    echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（自适应阈值，4 推荐）"
+    echo " 1) 设置 MTP 深度 ($MTP)"
+    echo " 2) 设置 G9_MTP_GAP ($MTP_GAP)"
+    echo " 3) 推荐组合：MTP=3, GAP=4（12-07 新版 MTP 头最快）"
+    echo " 4) 关闭 MTP (MTP=0)"
+    echo " 0) 返回"
+    printf "请选择: "
+    IFS= read -r p || return
+    case "$p" in
+        1) MTP="$(ask_num "MTP 深度 (0..4)" "$MTP")" ;;
+        2) MTP_GAP="$(ask_num "G9_MTP_GAP (0=固定深度, 4=自适应)" "$MTP_GAP")" ;;
+        3) MTP="3"; MTP_GAP="4" ;;
+        4) MTP="0"; MTP_GAP="0" ;;
+        0) return ;;
+        *) echo "⚠ 无效选择"; return ;;
+    esac
+    save_conf
+    echo "✔ 已保存：MTP=$MTP, G9_MTP_GAP=$MTP_GAP（重启服务生效）"
+}
+
+edit_params_menu() {
+    echo
+    echo "════════════ 高级参数编辑（回车保持当前值） ════════════"
+    HOST="$(ask "监听地址 [HOST]" "$HOST")"
+    PORT="$(ask_num "监听端口 [PORT]" "$PORT")"
+    CTX="$(ask_num "上下文 [CTX]" "$CTX")"
+    KV="$(ask "KV 类型 [q8_0 / f16]" "$KV")"
+    KV_HOST="$(ask "内存 KV 开关 [G9_KV_HOST: 1=开 / 0=关]" "$KV_HOST")"
+    KV_SLOTS="$(ask_num "内存 KV 显存热点块数 [G9_KV_SLOTS >= 4096]" "$KV_SLOTS")"
+    PCHUNK="$(ask_num "预填充块大小 [G9_PCHUNK]" "$PCHUNK")"
+    FIT_SPARE_MB="$(ask_num "预检安全余量 MB [G9_FIT_SPARE_MB]" "$FIT_SPARE_MB")"
+    FIT_EXTRA_MB="$(ask_num "预检额外余量 MB [G9_FIT_EXTRA_MB]" "$FIT_EXTRA_MB")"
+    R4="$(ask "2D 权重 4-bit 重排 [G9_R4: 0=关 / 1=开]" "$R4")"
+    SLOTS="$(ask_num "并发槽位 [SLOTS]" "$SLOTS")"
+    save_conf
+    echo "✔ 配置已保存到 $CONF（重启服务生效）"
+}
+
+main_menu() {
+    local choice
+    while true; do
+        clear 2>/dev/null || true
+        echo
+        echo "╔══════════════════════════════════════════════════╗"
+        echo "║   MI50 16GB  Qwen4-35B-A3B  Ruby 定制版启动器    ║"
+        echo "╚══════════════════════════════════════════════════╝"
+        show_status_banner
+        echo "当前配置："
+        echo "  模型    : $MODEL"
+        echo "  目录    : $MODEL_DIR"
+        echo "  上下文  : $CTX  |  KV=$KV  |  KV_HOST=$KV_HOST (slots=$KV_SLOTS)"
+        echo "  MTP     : depth=$MTP  |  gap=$MTP_GAP  |  PCHUNK=$PCHUNK  |  R4=$R4"
+        echo "  监听    : ${HOST}:${PORT}  (本机 http://127.0.0.1:${PORT}/)"
+        vram_line
+        ram_line
+        echo
+        echo "────────────────────────────────────────────────────"
+        echo " 1) 🎯 切换上下文预设 (64K / 80K / 128K / 256K / 512K)"
+        echo " 2) ⚡ MTP 投机解码设置 (depth / gap)"
+        echo " 3) ⚙️  编辑高级参数"
+        echo " 4) 📦 选择模型"
+        echo
+        echo " 5) 🚀 启动 Ruby 服务"
+        echo " 6) 🔄 重启 Ruby 服务"
+        echo " 7) 🛑 停止 Ruby 服务"
+        echo
+        echo " 8) 📜 查看实时日志 (Ctrl+C 返回)"
+        echo " 9) 📊 查看详细状态与显存指标"
+        echo "10) 🔍 查看完整 docker run 命令"
+        echo "11) 🌐 打开内置 WebUI (http://127.0.0.1:${PORT}/)"
+        echo "12) 💬 终端内直接试聊 (Ruby 内置 chat)"
+        echo
+        echo " 0) 退出"
+        echo "────────────────────────────────────────────────────"
+        printf "请选择: "
+        if ! IFS= read -r choice; then echo; echo "再见"; exit 0; fi
+        case "$choice" in
+            1)  preset_menu;          pause_screen ;;
+            2)  mtp_menu;             pause_screen ;;
+            3)  edit_params_menu;     pause_screen ;;
+            4)  select_model_menu;    pause_screen ;;
+            5)  start_server || true; pause_screen ;;
+            6)  stop_server; start_server || true; pause_screen ;;
+            7)  stop_server;          pause_screen ;;
+            8)  echo "按 Ctrl+C 返回菜单..."; docker logs -f --tail 80 "$CONTAINER_NAME" || true; pause_screen ;;
+            9)  show_status;          pause_screen ;;
+            10) build_cmd; echo; printf "%q " "${DOCKER_CMD[@]}"; echo; pause_screen ;;
+            11) open_webui;           pause_screen ;;
+            12) docker exec -it "$CONTAINER_NAME" chat || true; pause_screen ;;
+            0)  echo "再见"; exit 0 ;;
+            *)  echo "⚠ 无效选择"; sleep 1 ;;
+        esac
+    done
+}
+
+if (( $# == 0 )); then
+    main_menu
+else
+    case "$1" in
+        start)   start_server ;;
+        stop)    stop_server ;;
+        restart) stop_server; start_server ;;
+        status)  show_status ;;
+        logs)    docker logs -f --tail 80 "$CONTAINER_NAME" ;;
+        cmd)     build_cmd; printf "%q " "${DOCKER_CMD[@]}"; echo ;;
+        check)   preflight && echo "✔ 预检通过，可执行 start" ;;
+        64k|80k|128k|256k|512k)
+            apply_preset "$1"
+            [[ "${2:-}" == "restart" || "${2:-}" == "start" ]] && { stop_server; start_server; }
+            ;;
+        *)
+            echo "用法: $0 [start|stop|restart|status|logs|cmd|check|64k|80k|128k|256k|512k]"
+            echo "不带参数直接运行即可打开交互式菜单。"
+            exit 1
+            ;;
+    esac
+fi
