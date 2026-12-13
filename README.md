@@ -125,6 +125,7 @@ sudo usermod -aG docker,video,render "$USER"
 ```bash
 git clone https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git
 cd mi50-16g-qwen4-ruby
+chmod +x scripts/*.sh webui/entrypoint.sh webui/proxy.py
 docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993
 ```
 
