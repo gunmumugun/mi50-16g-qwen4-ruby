@@ -1,0 +1,7 @@
+Third-party notice
+
+patches/fit-16gb.patch modifies src/core/fit.cpp of G0ldd1/ruby-gfx906
+(https://github.com/G0ldd1/ruby-gfx906, MIT License). The g9-server binary
+published in GitHub Releases is built from that project plus this patch and
+remains subject to the upstream license; models are subject to their own
+licenses (Qwen / ISTA-DASLab / SC117 / Unsloth).

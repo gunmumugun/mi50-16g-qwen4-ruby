@@ -188,6 +188,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
    - 检查 `/dev/kfd`、`/dev/dri/renderD*`、`docker info`、`free -h`、显卡显存 `/sys/class/drm/card*/device/mem_info_vram_total`（应 ≥ 16 GiB）。
    - 确认没有其他进程占用显存（如旧的 `llama-server` / `ollama` / `comfyui`）。
 2. **拉取镜像与就位 `bin/g9-server`**：
+   - 先给脚本加执行权限：`chmod +x scripts/*.sh webui/entrypoint.sh webui/proxy.py`。
    - 执行 `docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993`（不要用 `:latest`）。
    - 检查本仓库 GitHub Releases 是否有匹配架构的 `g9-server`；有则下载到 `bin/g9-server` 并用 `SHA256SUMS` 校验 + `chmod +x`；CPU 不支持 AVX2 或无 Release 时运行 `./scripts/build-g9-server.sh` 自动编译（老 CPU 加 `RUBY_PORTABLE=ON`）。
 3. **定位或下载模型**：
@@ -227,6 +228,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 .
 ├── README.md                       # 完整文档与 AI 一键部署指引
 ├── LICENSE                         # MIT（与上游 ruby-gfx906 一致）
+├── NOTICE                          # 第三方声明（上游与模型许可）
 ├── ruby-qwen4.conf.example         # 配置模板
 ├── patches/
 │   └── fit-16gb.patch              # 核心 10 行补丁：让 fit.cpp 读取 G9_PCHUNK / G9_FIT_SPARE_MB / G9_FIT_EXTRA_MB

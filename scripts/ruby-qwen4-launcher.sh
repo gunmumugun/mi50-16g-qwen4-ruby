@@ -166,7 +166,7 @@ build_cmd() {
         -v "${MODEL_DIR}:/models:ro"
         -v "${CUSTOM_BIN}:/usr/local/bin/g9-server:ro"
         -v "${WEBUI_DIR}:/opt/ruby-webui:ro"
-        --entrypoint /opt/ruby-webui/entrypoint.sh
+        --entrypoint /bin/bash
         -e "MODEL=${MODEL}"
         -e "CTX=${CTX}"
         -e "KV=${KV}"
@@ -186,7 +186,7 @@ build_cmd() {
         read -r -a _ee <<< "$EXTRA_ENV"
         for kv in "${_ee[@]}"; do DOCKER_CMD+=( -e "$kv" ); done
     fi
-    DOCKER_CMD+=( "$IMAGE" )
+    DOCKER_CMD+=( "$IMAGE" /opt/ruby-webui/entrypoint.sh )
 }
 
 # 检查文件在容器内是否可见：容器只挂载 MODEL_DIR，绝对路径软链接或指向目录外的软链接在容器内会失效
