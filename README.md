@@ -65,8 +65,10 @@
 > [!IMPORTANT]
 > 不要随手换成 `:latest`。`bin/g9-server` 动态链接镜像内 ROCm 7.14 / `libLLVM.so.23.0git` 的精确版本，上游镜像更新后预编译二进制可能找不到 `.so`，`patches/fit-16gb.patch` 也可能因源码变动而无法应用。如确需尝试新版：`IMAGE=ghcr.io/g0ldd1/ruby-gfx906:latest ./scripts/build-g9-server.sh` 重新编译，并以同样的 `IMAGE=` 运行启动器。
 
-下载模型前先装好 HuggingFace 命令行工具（国内网络可加 `export HF_ENDPOINT=https://hf-mirror.com`）：
+下载模型前先装好宿主机基础工具与 HuggingFace 命令行工具（国内网络可加 `export HF_ENDPOINT=https://hf-mirror.com`）。全新 Ubuntu 先补齐依赖：
 ```bash
+sudo apt update && sudo apt install -y git wget curl python3 python3-venv
+python3 -m venv ~/.venv-hf && source ~/.venv-hf/bin/activate
 pip install -U "huggingface_hub[cli]"
 export MODELS=/path/to/your/qwen4-models   # 与 ruby-qwen4.conf 中的 MODEL_DIR 一致
 mkdir -p "$MODELS"
@@ -96,15 +98,19 @@ mv "$MODELS/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf" "$MODELS/"
 cd "$MODELS"
 ln -sf Qwen4-35B-A3B-ngram-Q8_0.gguf \
   Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00002-of-00002.gguf
+# 若用的是官方原版模型（非 abliterated），第二分片名对应改为：
+# ln -sf Qwen4-35B-A3B-ngram-Q8_0.gguf \
+#   Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf
 ```
+> 原则：第二分片文件名 = 第一分片文件名把 `00001` 换成 `00002`，必须与你下载的模型版本（abliterated / 原版）一致，否则找不到第二分片。
 > [!WARNING]
 > 容器只挂载 `MODEL_DIR`（只读映射为 `/models`）。**绝对路径软链接**（如 `ln -s /data/xxx.gguf ...`）或指向目录外的软链接在容器内会失效，表现为找不到第 2 分片。`./scripts/ruby-qwen4-launcher.sh check` 会自动检测这种情况。
 
 ### 4. 2026-12-07 新版 MTP 投机头（强烈推荐，速度提升显著）
-Qwen 在 2026-12-07 更新了 MTP 权重（commit `e45bb9529f2e`），老版 GGUF 内置的是旧头。**二选一**：
+Qwen 在 2026-12-07 更新了 MTP 权重（commit `e45bb9529f2e`），老版 GGUF 内置的是旧头。**注意：2026-12-14 后从 SC117 / ISTA-DASLab 新下载的 IQ3_XXS 模型已包含新版 MTP，可直接跳过本节**；只有旧文件才需要下面的补丁。**二选一**：
 - **方式 A（推荐，不额外占 16GB 显存）**：给原 GGUF 原地打 465 MB 增量补丁（仍为 Q4_K 464 MiB）
   - 去审查版补丁：[`SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF) → `mtp_patch/apply_mtp_patch.py` + `mtp_patch/IQ3_XXS-mtp-20261207.bin`
-  - 原版补丁：[`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) → `mtp-patch/patch_mtp.py` + `mtp-patch/mtp-patch-20261207.bin`
+  - 原版补丁：[`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) → `mtp-patch/patch_mtp.py` + `mtp-patch/mtp-patch-20261207.bin` + `mtp-patch/mtp-patch-20261207.json`（三个文件缺一不可，缺 JSON 补丁脚本会报错）
   - 打补丁命令：
     ```bash
     hf download SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF \
@@ -115,7 +121,7 @@ Qwen 在 2026-12-07 更新了 MTP 权重（commit `e45bb9529f2e`），老版 GGU
       --patch mtp_patch/IQ3_XXS-mtp-20261207.bin \
       --in-place
     ```
-    > 建议先备份原 GGUF 或确认磁盘有足够空间；补丁后启动日志应出现 `MTP head: built-in | depth 3`。
+    > 建议先备份原 GGUF 或确认磁盘有足够空间；补丁后启动日志应出现 `MTP head: built-in | depth 2`（当前默认深度）。
 - **方式 B（免改原文件，但多占 ~410 MiB 显存）**：直接把独立 Q8_0 MTP 文件放到模型同目录，Ruby 会自动识别加载  
   [`Goldd1/Qwen4-35B-A3B-MTP-GGUF`](https://huggingface.co/Goldd1/Qwen4-35B-A3B-MTP-GGUF) → `mtp-Qwen4-35B-A3B-1207-Q8_0.gguf`（873 MiB）
 
@@ -184,7 +190,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 
 就绪后：
 - **浏览器直接对话**：打开 `http://127.0.0.1:18082/`（内置离线 WebUI，支持思考折叠、Markdown/代码块复制、实时 `tok/s` 与 MTP 统计）
-- **OpenAI API 接口**：`http://127.0.0.1:18082/v1`（Open WebUI 容器内填 `http://host.docker.internal:18082/v1`）
+- **OpenAI API 接口**：`http://127.0.0.1:18082/v1`（Open WebUI 容器内填 `http://host.docker.internal:18082/v1`；**Linux 下**需给 Open WebUI 容器加 `--add-host=host.docker.internal:host-gateway` 才能解析该域名，或直接填宿主机局域网 IP）
 - **一键切换上下文档位**：
   ```bash
   ./scripts/ruby-qwen4-launcher.sh 64k restart    # 64K 纯显存 KV
