@@ -49,7 +49,8 @@
   .model-pill { font-size: 12px; background: var(--panel-2); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; color: var(--text); max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .controls { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
   .controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
-  .controls input[type="number"] { width: 64px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .controls select, .controls input[type="number"] { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .controls input[type="number"] { width: 64px; }
   .ctrl-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
   .ctrl-btn:hover { border-color: var(--accent); }
 
@@ -113,7 +114,12 @@
       <div><span>状态</span><b id="stHealth">检测中...</b></div>
       <div><span>上下文</span><b id="stCtx">-</b></div>
       <div><span>KV 模式</span><b id="stKv">-</b></div>
+      <div><span>思考默认</span><b id="stEffort">-</b></div>
+      <div><span>Decode</span><b id="stDecode" style="color:#38bdf8">-</b></div>
+      <div><span>GPU / CPU</span><b id="stUtil">-</b></div>
+      <div><span>温度 / 功耗</span><b id="stTherm">-</b></div>
       <div><span>显存</span><b id="stVram">-</b></div>
+      <div style="margin-top:6px"><a class="ctrl-btn" href="/monitor" target="_blank" style="width:100%;text-align:center;text-decoration:none;display:block">📊 打开 1s 实时监控面板</a></div>
     </div>
   </aside>
 
@@ -121,11 +127,20 @@
     <header class="topbar">
       <div class="model-pill" id="modelName">加载模型信息...</div>
       <div class="controls">
-        <label title="Qwen4 深度思考开关"><input type="checkbox" id="optThink" checked /> 思考</label>
+        <label title="Qwen4 思考深度档位">思考
+          <select id="optEffort">
+            <option value="">跟随启动器</option>
+            <option value="off">关闭 (off)</option>
+            <option value="low">低 (low)</option>
+            <option value="high">高 (high)</option>
+            <option value="xhigh">极高 (xhigh)</option>
+          </select>
+        </label>
         <label>温度 <input type="number" id="optTemp" value="0.7" min="0" max="2" step="0.1" /></label>
         <label>最大生成 <input type="number" id="optMax" value="4096" min="64" max="32768" step="256" /></label>
         <button class="ctrl-btn" id="sysPromptBtn">系统提示词</button>
         <button class="ctrl-btn" id="regenBtn">重新生成</button>
+        <a class="ctrl-btn" href="/monitor" target="_blank" style="text-decoration:none">📊 实时监控</a>
       </div>
     </header>
 
@@ -267,8 +282,8 @@ function renderMessages() {
 
 async function pollStatus() {
   try {
-    const [mRes, metRes] = await Promise.all([
-      fetch("/v1/models"), fetch("/metrics")
+    const [mRes, metRes, cfgRes] = await Promise.all([
+      fetch("/v1/models"), fetch("/metrics"), fetch("/ui-config").catch(() => null)
     ]);
     if (mRes.ok) {
       const d = await mRes.json();
@@ -280,6 +295,13 @@ async function pollStatus() {
       }
       $("statusDot").classList.add("ok");
       $("stHealth").textContent = "在线";
+    }
+    if (cfgRes && cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      const eff = cfg.reasoning_effort || "default";
+      $("stEffort").textContent = eff;
+      const optDef = $("optEffort").options[0];
+      if (optDef) optDef.textContent = `跟随启动器 (${eff})`;
     }
     if (metRes.ok) {
       const txt = await metRes.text();
@@ -329,8 +351,9 @@ async function sendMessage(isRegen = false) {
     temperature: Number($("optTemp").value || 0.7),
     max_tokens: Number($("optMax").value || 4096),
   };
-  if (!$("optThink").checked) {
-    payload.chat_template_kwargs = { enable_thinking: false };
+  const effort = $("optEffort").value;
+  if (effort) {
+    payload.reasoning_effort = effort;
   }
 
   abortCtrl = new AbortController();
@@ -427,8 +450,27 @@ $("sysSave").onclick = () => {
   $("sysModal").classList.remove("show");
 };
 
-renderSidebar(); renderMessages(); pollStatus();
+async function pollTelemetry() {
+  try {
+    const res = await fetch("/api/telemetry", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const cur = data.current;
+    if (!cur) return;
+    const d = cur.decode || {}, g = cur.gpu || {}, v = cur.vram || {}, c = cur.cpu || {};
+    const tps = d.live_tps > 0 ? d.live_tps : (d.last?.tps || d.avg_tps || 0);
+    $("stDecode").textContent = tps ? `${tps.toFixed(1)} t/s${d.mode === "live" ? " ⚡" : ""}` : "-";
+    $("stUtil").textContent = `${g.busy_pct ?? "-"}% / ${c.pct != null ? c.pct.toFixed(0) : "-"}%`;
+    $("stTherm").textContent = `${g.temp_c != null ? g.temp_c.toFixed(0) + "°C" : "-"} / ${g.power_w != null ? g.power_w.toFixed(0) + "W" : "-"}`;
+    if (v.used_bytes && v.total_bytes) {
+      $("stVram").textContent = `${(v.used_bytes / (1024**3)).toFixed(2)} / ${(v.total_bytes / (1024**3)).toFixed(2)} GiB`;
+    }
+  } catch {}
+}
+
+renderSidebar(); renderMessages(); pollStatus(); pollTelemetry();
 setInterval(pollStatus, 8000);
+setInterval(pollTelemetry, 1000);
 </script>
 </body>
 </html>

@@ -1,5 +1,7 @@
 # MI50 16GB (gfx906) 运行 Qwen4-35B-A3B：Ruby 16GB 解封版 + 内置 WebUI
 
+> **首次安装**　请用 [main 源码包](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/archive/refs/heads/main.zip) 或 `git clone` 获取启动器和 WebUI，再从 [v1.0.0 下载页](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.0.0) 获取 `g9-server` 和 `SHA256SUMS`。模型的两个分片与 Docker 镜像需按第三节另行下载。已使用 v1.0.0 二进制的用户可继续沿用，更新脚本和整个 `webui/` 目录后重启服务即可使用 [实时监控面板](http://127.0.0.1:18082/monitor) 和思考深度切换。
+
 在**单张 16GB AMD Instinct MI50 / Radeon Pro VII / Radeon VII（`gfx906`）** 上，以 **256K 上下文** 流畅跑通 **Qwen4-35B-A3B (`GSQ-RCO-IQ3_XXS`)**，实测解码速度 **120–136 tok/s**（对比优化后的 Vulkan `llama.cpp` 提升 **2.0–2.4×**），并集成单端口离线 WebUI + OpenAI 兼容 API（浏览器直达对话 + 支持 Open WebUI / IDE 插件接入）。
 
 > **为什么需要这个仓库？**
@@ -144,6 +146,8 @@ sudo usermod -aG docker,video,render "$USER"
 > Ubuntu 22.04+/24.04 自带的 `amdgpu` 内核驱动即可，**不需要**在宿主机安装 ROCm 或 `amdgpu-dkms`。
 
 ### Step 2：克隆本仓库并拉取 Ruby 基础镜像
+
+推荐使用当前 main 分支的脚本和 WebUI，搭配 v1.0.0 的 g9-server。Release 页的 Source code 是发布时的快照，缺少后续修正与监控面板。若已解压 main 源码包，请进入项目根目录后从 chmod 这一步开始。
 ```bash
 git clone https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git
 cd mi50-16g-qwen4-ruby
@@ -173,9 +177,11 @@ docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e
 ### Step 4：准备模型与配置
 ```bash
 cp ruby-qwen4.conf.example ruby-qwen4.conf
-# 编辑 ruby-qwen4.conf，将 MODEL_DIR 改为你存放模型与 00002 软链接的目录
+# 编辑 ruby-qwen4.conf，将 MODEL_DIR 改成模型所在目录的绝对路径。
+# MODEL 必须填实际第 1 分片文件名。使用 ISTA-DASLab 原版时改为
+# MODEL="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 
-# 环境预检（检查 Docker 权限、/dev/kfd、bin/g9-server、模型与 Engram 分片、软链接是否容器内可见）
+# 环境预检（检查 Docker 权限、curl、GPU 设备、bin/g9-server、WebUI 文件、模型与 Engram 分片及软链接）
 ./scripts/ruby-qwen4-launcher.sh check
 ```
 
@@ -189,7 +195,8 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 ```
 
 就绪后：
-- **浏览器直接对话**：打开 `http://127.0.0.1:18082/`（内置离线 WebUI，支持思考折叠、Markdown/代码块复制、实时 `tok/s` 与 MTP 统计）
+- **浏览器直接对话**：打开 `http://127.0.0.1:18082/`（内置离线 WebUI，支持思考折叠、Markdown/代码块复制、思考深度切换与实时速度/硬件摘要）
+- **1 秒实时监控面板**：打开 `http://127.0.0.1:18082/monitor`（每 1 秒刷新 Decode 速度、GPU 占用、显存占用、GPU 温度、功耗、CPU 占用与 90 秒实时折线图）
 - **OpenAI API 接口**：`http://127.0.0.1:18082/v1`（Open WebUI 容器内填 `http://host.docker.internal:18082/v1`；**Linux 下**需给 Open WebUI 容器加 `--add-host=host.docker.internal:host-gateway` 才能解析该域名，或直接填宿主机局域网 IP）
 - **一键切换上下文档位**：
   ```bash
@@ -198,6 +205,11 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
   ./scripts/ruby-qwen4-launcher.sh 128k restart   # 128K 内存 KV（显存余 1GB）
   ./scripts/ruby-qwen4-launcher.sh 256k restart   # 256K 内存 KV（默认推荐）
   ./scripts/ruby-qwen4-launcher.sh 512k restart   # 512K 内存 KV（建议配 IQ4_NL 表或 48GB+ 内存）
+
+  # 一键热切换思考深度档位（支持 default / off / low / high / xhigh，运行中无需重启立即生效）
+  ./scripts/ruby-qwen4-launcher.sh effort low
+  ./scripts/ruby-qwen4-launcher.sh effort xhigh
+  ./scripts/ruby-qwen4-launcher.sh effort off
   ```
 
 ---
@@ -258,8 +270,9 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 │   ├── build-g9-server.sh          # 一键利用官方容器 ROCm 7.14 重编 bin/g9-server
 │   └── ruby-qwen4-launcher.sh      # 交互式菜单 + CLI 启动器（内置 64K~512K 预设 + check 环境预检）
 ├── webui/
-│   ├── index.html                  # 纯离线单文件深色 WebUI（思考折叠、Markdown、实时速度/MTP/显存）
-│   ├── proxy.py                    # 零依赖 Python 透明反代（标准 HTTP/1.1 chunked SSE 零缓冲流式转发）
+│   ├── index.html                  # 纯离线单文件深色 WebUI（思考折叠、Markdown、思考深度切换、实时摘要）
+│   ├── monitor.html                # 纯离线 1s 实时监控面板（Decode速度/GPU/显存/温度/功耗/CPU + 90s 趋势图）
+│   ├── proxy.py                    # 零依赖 Python 透明反代 + 1s 硬件/推理遥测采集器（/api/telemetry）
 │   └── entrypoint.sh               # 容器入口：同时拉起 proxy.py(:8080) 与 g9-server(:8081)
 └── bin/
     └── g9-server                   # [GitHub Releases 产物，不进 git] 编译好的定制二进制

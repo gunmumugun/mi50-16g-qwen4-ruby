@@ -1,5 +1,5 @@
-# 复制本文件为 ruby-qwen4.conf（或直接运行 ./scripts/ruby-qwen4-launcher.sh 自动生成）
-# 修改 MODEL_DIR 为你存放 GGUF 模型的目录
+# 复制本文件为 ruby-qwen4.conf，填写模型目录的绝对路径和实际第 1 分片文件名。
+# 使用 ISTA-DASLab 原版时，将下方 MODEL 值中的 -abliterated 去掉。
 MODEL_DIR="/path/to/your/qwen4-models"
 MODEL="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"
 
@@ -20,6 +20,7 @@ R4="0"
 # 2026-12-14 实测：MTP=2, GAP=0 各深度普遍快于 MTP=3, GAP=4（128K 除外）
 MTP="2"
 MTP_GAP="0"
+REASONING_EFFORT="default"
 SLOTS="1"
 
 # 可选：设置后所有 /v1 请求需带 "Authorization: Bearer <key>"（端口暴露到局域网时建议设置）。
