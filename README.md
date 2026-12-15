@@ -1,6 +1,8 @@
 # MI50 16GB (gfx906) 运行 Qwen4-35B-A3B：Ruby 16GB 解封版 + 内置 WebUI
 
-> **首次安装**　请用 [main 源码包](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/archive/refs/heads/main.zip) 或 `git clone` 获取启动器和 WebUI，再从 [v1.0.0 下载页](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.0.0) 获取 `g9-server` 和 `SHA256SUMS`。模型的两个分片与 Docker 镜像需按第三节另行下载。已使用 v1.0.0 二进制的用户可继续沿用，更新脚本和整个 `webui/` 目录后重启服务即可使用 [实时监控面板](http://127.0.0.1:18082/monitor) 和思考深度切换。
+> **首次安装**　从 [最新发布页](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/latest) 下载源码包、`g9-server` 和 `SHA256SUMS`。选择 v1.0.1 或更高版本的源码包，可使用实时监控和思考深度切换。模型的两个分片与 Docker 镜像需按第三节另行下载。
+>
+> **从 v1.0.0 升级**　v1.0.1 沿用相同的 `g9-server` 和镜像。保留 `bin/g9-server`、模型和原有的 `ruby-qwen4.conf`，更新 `scripts/` 和整个 `webui/` 目录，执行第四节 Step 2 中的 `chmod` 命令后重启服务。旧配置未设置 `REASONING_EFFORT` 时使用 `default`。
 
 在**单张 16GB AMD Instinct MI50 / Radeon Pro VII / Radeon VII（`gfx906`）** 上，以 **256K 上下文** 流畅跑通 **Qwen4-35B-A3B (`GSQ-RCO-IQ3_XXS`)**，实测解码速度 **120–136 tok/s**（对比优化后的 Vulkan `llama.cpp` 提升 **2.0–2.4×**），并集成单端口离线 WebUI + OpenAI 兼容 API（浏览器直达对话 + 支持 Open WebUI / IDE 插件接入）。
 
@@ -147,7 +149,7 @@ sudo usermod -aG docker,video,render "$USER"
 
 ### Step 2：克隆本仓库并拉取 Ruby 基础镜像
 
-推荐使用当前 main 分支的脚本和 WebUI，搭配 v1.0.0 的 g9-server。Release 页的 Source code 是发布时的快照，缺少后续修正与监控面板。若已解压 main 源码包，请进入项目根目录后从 chmod 这一步开始。
+从 v1.0.1 开始，Release 页的 **Source code** 已包含监控面板和新版启动器。如果已经解压 v1.0.1 源码包，请进入项目根目录，从 `chmod` 这一步开始。也可直接克隆 main 分支。
 ```bash
 git clone https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git
 cd mi50-16g-qwen4-ruby
@@ -156,15 +158,15 @@ docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e
 ```
 
 ### Step 3：获取 16GB 解封定制版 `bin/g9-server`（二选一）
-- **方式 A（最快，10 秒）**：直接从本仓库 **GitHub Releases** 下载预编译的 `g9-server`：
+- **方式 A（最快，10 秒）**：从本仓库 **GitHub Releases** 下载预编译的 `g9-server`。若 v1.0.1 附件暂不可用，可将以下两个下载地址中的 `v1.0.1` 同时改为 `v1.0.0`，文件内容完全相同。
   ```bash
   mkdir -p bin
-  wget -O bin/g9-server https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.0/g9-server
-  wget -O bin/SHA256SUMS https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.0/SHA256SUMS
+  wget -O bin/g9-server https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.1/g9-server
+  wget -O bin/SHA256SUMS https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.1/SHA256SUMS
   (cd bin && sha256sum -c SHA256SUMS)
   chmod +x bin/g9-server
   ```
-  > v1.0.0 `g9-server` 的 sha256：`b83b2143196917fdb296e2c3a02fdc33a824f8646c5e2a8b07ff11c2a8205546`  
+  > v1.0.1 与 v1.0.0 共用的 `g9-server` 的 sha256：`b83b2143196917fdb296e2c3a02fdc33a824f8646c5e2a8b07ff11c2a8205546`
   > 预编译版以 `RUBY_PORTABLE=OFF` 在 Haswell（Xeon E5 v3）上编译，CPU 部分使用 AVX2/FMA 指令：需 Intel Haswell / AMD Zen 及更新的 CPU，并且必须配合上面锁定 digest 的镜像使用。更老的 CPU（如 Ivy Bridge / AMD FX）请用方式 B 并加 `RUBY_PORTABLE=ON`。
 - **方式 B（从源码一键复现编译，约 15–20 分钟）**：利用官方镜像内自带的 ROCm 7.14 + Clang + Ninja 自动打补丁并编译（无需宿主机安装 ROCm）：
   ```bash
