@@ -1,0 +1,54 @@
+name: Publish v1.0.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v1.0.1.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'gunmumugun/mi50-16g-qwen4-ruby' && github.event.before == '2ea995d7d88397e72744f1d72b842226b00c1f59'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify the existing release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in g9-server SHA256SUMS; do
+            curl -fLsS --retry 3 "https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.0/$f" -o "$f"
+          done
+          echo "dbd4d9ff7dfbe416599be61ed6a4bb64932f452059e866b3b85c616452cf0db9  SHA256SUMS" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          cat > notes.md <<'NOTES'
+          ## 实时监控与思考深度切换
+
+          - 新增 `/monitor`，每秒刷新解码速度、GPU 与 CPU 占用、显存、温度和功耗，保留最近 90 秒的趋势。
+          - 在 WebUI 或启动器中切换思考深度。例如 `./scripts/ruby-qwen4-launcher.sh effort low`，无需重启服务。
+          - 修复脚本执行权限，扩展 `check` 预检，检查 GPU 设备、curl、WebUI 文件和模型分片。补充原版模型配置说明。
+          - 新配置默认使用 `MTP=2` 和 `MTP_GAP=0`。已有用户配置保持不变。
+
+          ## 首次安装
+
+          下载下方 **Source code (zip)** 或 **Source code (tar.gz)**，再将 **g9-server** 和 **SHA256SUMS** 放进项目根目录下的 `bin/`。源码包已包含新版启动器、配置模板和完整 WebUI。
+
+          ```bash
+          (cd bin && sha256sum -c SHA256SUMS) && chmod +x bin/g9-server
+          chmod +x scripts/*.sh webui/entrypoint.sh webui/proxy.py
+          ```
+
+          请按 [v1.0.1 部署教程](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.0.1/README.md) 准备锁定的 Docker 镜像、模型第一分片和 Engram 第二分片。预编译版需要支持 AVX2/FMA 的 x86-64 CPU。只有 AVX 的旧 CPU 请用 `RUBY_PORTABLE=ON ./scripts/build-g9-server.sh` 编译。
+
+          ## 从 v1.0.0 升级
+
+          保留原配置、模型和二进制，更新 `scripts/` 和整个 `webui/` 目录，确认执行权限后运行 `./scripts/ruby-qwen4-launcher.sh check`，通过后执行 `./scripts/ruby-qwen4-launcher.sh restart`。默认可在 `http://127.0.0.1:18082/monitor` 查看监控。
+
+          本次沿用 v1.0.0 的推理二进制与镜像。g9-server 的 SHA256 为 `b83b2143196917fdb296e2c3a02fdc33a824f8646c5e2a8b07ff11c2a8205546`。
+          NOTES
+      - name: Publish the verified assets at the documentation commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.1 g9-server SHA256SUMS \
+            --repo "gunmumugun/mi50-16g-qwen4-ruby" --target 4aa21af4e53a9a16ff62e9f362cbbd8feb53f7ca \
+            --title 'v1.0.1 · 实时监控与思考深度切换' --notes-file notes.md --latest
