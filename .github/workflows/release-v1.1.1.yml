@@ -1,0 +1,60 @@
+name: Publish v1.1.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v1.1.1.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'gunmumugun/mi50-16g-qwen4-ruby' && github.event.before == 'ade0e460650c26ba590834e32bbeb0beef2bcd75'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve the verified binary delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/gunmumugun/mi50-16g-qwen4-ruby/git/blobs/ac98ee1ce4dd2153d87f5c271ddf058619579591" --jq .content | base64 -d > update.zst
+          echo '52e458a8a59c6f9265d80c1725d20c8059b34e6a625df0b110f9202c331d6453  update.zst' | sha256sum -c -
+      - name: Reconstruct and verify the full g9-server asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.1.0/g9-server" -o base
+          echo '587f6a229beb63d7fcd3fcd3fc0c65da771817d26d253dab94857360889bc229  base' | sha256sum -c -
+          zstd -d --long=28 --patch-from=base update.zst -o g9-server
+          echo '8f90b9c220292c4bcd335c50cb5ab79ae8203f7d846979d10e480e0eca1ed1dc  g9-server' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > notes.md <<'NOTES'
+          ## 显存回收与预填充提速
+
+          128K 和 256K 内存 KV 预设采用 `PCHUNK=768`、`CKPT_VRAM=0`、`ATTN_NCH=65`、`QSA_QG=64`、`KV_SLOTS=4096`。64K、80K、512K 的分块大小保持不变。
+
+          本机 256K Host-KV 对照结果如下。两组同时调整了分块与显存配置，其他机器的可用显存会随桌面负载变化。
+
+          | 指标 | 原配置 512 | 新配置 768 |
+          | --- | ---: | ---: |
+          | 701 token 预填充 | 674.2 tok/s | 733.2 tok/s（+8.8%） |
+          | 5,631 token 预填充 | 720.8 tok/s | 759.5 tok/s（+5.4%） |
+          | 整卡空闲显存 | 105.1 MB | 205.0 MB |
+
+          新版将检查点转存到主机锁页内存，增加主机内存占用。将 `CKPT_VRAM` 设为 1 可在每个槽位保留一份显存快照。q8_0 KV 跳过未使用的 scores 缓冲，Host-KV 的 `KV_SLOTS` 下限降至 1024。显存紧张时可将 `PCHUNK` 调回 512。
+
+          ## 安装与升级
+
+          下载 **Source code**，将 **g9-server** 和 **SHA256SUMS** 放入项目的 `bin/` 目录。详见 [v1.1.1 安装说明](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.1.1/README.md)。
+
+          保留模型和原有 `ruby-qwen4.conf`，更新源码和 **v1.1.1 的 g9-server**，按第四节校验附件并设置执行权限。旧配置中的分块值会覆盖默认值。使用 256K 内存 KV 时，先备份配置，再运行 `./scripts/ruby-qwen4-launcher.sh 256k` 写入新预设，或手动修改上述五项。运行 `./scripts/ruby-qwen4-launcher.sh check` 通过后再执行 `./scripts/ruby-qwen4-launcher.sh restart`。
+
+          新版 g9-server 的 SHA256 为 `8f90b9c220292c4bcd335c50cb5ab79ae8203f7d846979d10e480e0eca1ed1dc`。
+          NOTES
+      - name: Publish verified assets on the source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.1.1 g9-server SHA256SUMS \
+            --repo "gunmumugun/mi50-16g-qwen4-ruby" --target 1ec60e24d6e7fc72bdab476367aa8b5229d5f7b1 \
+            --title 'v1.1.1 · 显存回收与 PCHUNK=768 预填充提速' --notes-file notes.md --latest
