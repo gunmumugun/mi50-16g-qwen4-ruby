@@ -1,14 +1,14 @@
 # MI50 16GB (gfx906) 运行 Qwen4-35B-A3B：Ruby 16GB 解封版 + 内置 WebUI
 
-> **首次安装**　从 [最新发布页](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/latest) 下载源码包、`g9-server` 和 `SHA256SUMS`。选择 v1.0.1 或更高版本的源码包，可使用实时监控和思考深度切换。模型的两个分片与 Docker 镜像需按第三节另行下载。
+> **首次安装**　下载 [v1.1.0 源码包、g9-server 和 SHA256SUMS](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.1.0)。按第三节准备锁定的镜像和两个模型分片，按第四节安装。详见[更新记录](CHANGELOG.md)。
 >
-> **从 v1.0.0 升级**　v1.0.1 沿用相同的 `g9-server` 和镜像。保留 `bin/g9-server`、模型和原有的 `ruby-qwen4.conf`，更新 `scripts/` 和整个 `webui/` 目录，执行第四节 Step 2 中的 `chmod` 命令后重启服务。旧配置未设置 `REASONING_EFFORT` 时使用 `default`。
+> **从 v1.0.x 升级**　备份并保留 `ruby-qwen4.conf` 和模型，更新源码和 **新版二进制**。旧版缺少释放权重页缓存的补丁。按第四节 Step 2 和 Step 3 校验并设置执行权限。旧配置中的 `PCHUNK` 优先，使用 256K 内存 KV 时可改成 `PCHUNK="512"`。运行 `./scripts/ruby-qwen4-launcher.sh check` 通过后再执行 `./scripts/ruby-qwen4-launcher.sh restart`。
 
 在**单张 16GB AMD Instinct MI50 / Radeon Pro VII / Radeon VII（`gfx906`）** 上，以 **256K 上下文** 流畅跑通 **Qwen4-35B-A3B (`GSQ-RCO-IQ3_XXS`)**，实测解码速度 **120–136 tok/s**（对比优化后的 Vulkan `llama.cpp` 提升 **2.0–2.4×**），并集成单端口离线 WebUI + OpenAI 兼容 API（浏览器直达对话 + 支持 Open WebUI / IDE 插件接入）。
 
 > **为什么需要这个仓库？**
 > - 上游 [`G0ldd1/ruby-gfx906`](https://github.com/G0ldd1/ruby-gfx906) 对 `gfx906` 的 Qwen4 优化极强，但其官方 `src/core/fit.cpp` 启动预检硬编码按 `CHUNK=1024` 预留 `2.4 GB` 显存缓冲，导致官方标注「1×16GB 装不下 Qwen4」，即使强行开 `KV=q8_0` 也被锁死在 `12K` 上下文且无法启用 `G9_KV_HOST=1`。
-> - 本项目通过 10 行精准补丁 [`patches/fit-16gb.patch`](patches/fit-16gb.patch) 让预检对齐实际的 `G9_PCHUNK=128`，在 16GB 显存上直接解封 **64K–80K 纯显存 KV** 和 **128K–512K 内存 KV**；同时在容器内附带轻量离线 WebUI + 零缓冲 SSE 反代，解决 Ruby 原生无网页界面的痛点。
+> - 本项目通过 10 行精准补丁 [`patches/fit-16gb.patch`](patches/fit-16gb.patch) 让预检对齐各预设的 `G9_PCHUNK`，在 16GB 显存上直接解封 **64K–80K 纯显存 KV** 和 **128K–512K 内存 KV**；同时在容器内附带轻量离线 WebUI + 零缓冲 SSE 反代，解决 Ruby 原生无网页界面的痛点。
 
 ---
 
@@ -16,6 +16,27 @@
 
 实测平台：Ubuntu 24.04.4 LTS（Linux 7.0） · Intel Xeon E5-2698B v3（16C/32T） · 32GB DDR4 · Radeon Pro VII 16GB（`0x1002:0x66a1`, `gfx906`）  
 实测模型：`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated`（已打 `2026-12-07` 新版 MTP 补丁，GPU 权重 14.55 GB + CPU 端 Q8_0 Engram 表 20.27 GiB）
+
+### v1.1.0 新输入的预填充速度
+
+下表比较两套配置，使用 16GB Radeon Pro VII、`q8_0` KV、`MTP=2` 和 `MTP_GAP=4`。pp 表示输入长度档位，聊天模板会增加实际 token 数。256K 是上下文容量。以 pp4096 为例，吞吐提高约 33%，显存多用约 0.30 GB。
+
+| 模式与参数 | `pp128` | `pp512` | `pp1024` | `pp2048` | `pp4096` | 显存占用 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `64k` 基线 (`PCHUNK=128`) | 472.9 t/s | 518.2 t/s | 524.4 t/s | 490.9 t/s | — | 16.76 / 17.16 GB |
+| **`64k` 优化 (`PCHUNK=256 + V3=0 + NC=8`)** | **566.0 t/s** | **601.6 t/s** | **634.4 t/s** | **611.2 t/s** | — | 16.87 / 17.16 GB |
+| `256k` 基线 (`PCHUNK=128`) | — | 519.9 t/s | 522.2 t/s | 516.9 t/s | 533.5 t/s | 16.26 / 17.16 GB |
+| **`256k` 优化 (`PCHUNK=512 + V3=0 + NC=8`)** | **585.6–589.4 t/s** | **672.2–675.1 t/s** | **698.4–702.3 t/s** | **694.2–702.2 t/s** | **710.2 t/s** | **16.56 / 17.16 GB** |
+
+复测时，三条各含 4,220 个新 token 的输入中位数为 **700.52 tok/s**。10,205 和 19,990 个新 token 的单次结果为 712.80 和 713.89 tok/s。实际速度受上下文长度、内容和页缓存影响。
+
+### 重复使用长系统提示
+
+相同的系统提示和工具定义放在开头，每次只改用户提问。默认启用 Ruby 自带的系统检查点。共同前缀至少 256 个 token 且满足引擎条件时，后续请求有机会复用。可在 API 响应中查看 `timings.cache_n`。
+
+本机两组首次预填充都约 7.4 秒。后续换问题两次，对照组未复用，耗时 7,417 和 7,446 毫秒。启用检查点的测试组两次均复用 5,255 个 token，耗时 **97 和 106 毫秒**。该组还调整了 MTP 差值阈值和专家分组，结果仅代表这组请求。分块变化可能影响输出格式。代码、中文说明和数学题的 Decode 对照未显示一致提升，保留原有解码默认值。
+
+### 历史解码对比（调整预填充分块前）
 
 | 运行方案 | 上下文 | 实际显存 | 锁页内存 KV | 思考推理 (`temp=0`) | 代码含思考 (`temp=0`) | 代码关思考 (`temp=0`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -30,7 +51,7 @@
 
 ### MTP 深度对比（2026-12-14 实测，`256k` 内存 KV，`temperature=0`）
 
-`MTP=2, GAP=0`（draft 2、固定深度）在多数深度下反而快于 `MTP=3, GAP=4`，本仓库默认已切换为前者：
+`MTP=2, GAP=0`（最多草拟 2 个 token，关闭差值阈值）在多数深度下反而快于 `MTP=3, GAP=4`，本仓库默认已切换为前者：
 
 | 档位 | 实测输入 (`prompt_n`) | Prefill 速度 | Decode 速度 (`predicted_n`) | MTP 接受数/周期 | 对比 `MTP=3, GAP=4` Decode |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -149,24 +170,32 @@ sudo usermod -aG docker,video,render "$USER"
 
 ### Step 2：克隆本仓库并拉取 Ruby 基础镜像
 
-从 v1.0.1 开始，Release 页的 **Source code** 已包含监控面板和新版启动器。如果已经解压 v1.0.1 源码包，请进入项目根目录，从 `chmod` 这一步开始。也可直接克隆 main 分支。
+如果已解压 v1.1.0 的 **Source code**，进入项目根目录后从 `chmod` 开始。
 ```bash
-git clone https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git
+git clone --branch v1.1.0 https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git
 cd mi50-16g-qwen4-ruby
 chmod +x scripts/*.sh webui/entrypoint.sh webui/proxy.py
 docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993
 ```
 
 ### Step 3：获取 16GB 解封定制版 `bin/g9-server`（二选一）
-- **方式 A（最快，10 秒）**：从本仓库 **GitHub Releases** 下载预编译的 `g9-server`。若 v1.0.1 附件暂不可用，可将以下两个下载地址中的 `v1.0.1` 同时改为 `v1.0.0`，文件内容完全相同。
+- **方式 A**　下载并校验 v1.1.0 预编译文件。以下命令会在校验通过后替换旧文件。
   ```bash
-  mkdir -p bin
-  wget -O bin/g9-server https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.1/g9-server
-  wget -O bin/SHA256SUMS https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.0.1/SHA256SUMS
-  (cd bin && sha256sum -c SHA256SUMS)
-  chmod +x bin/g9-server
+  (
+    set -e
+    mkdir -p bin
+    tmpdir=$(mktemp -d bin/download.XXXXXX)
+    for f in g9-server SHA256SUMS; do
+      wget -O "$tmpdir/$f" "https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.1.0/$f"
+    done
+    (cd "$tmpdir" && sha256sum -c SHA256SUMS)
+    chmod +x "$tmpdir/g9-server"
+    mv -f "$tmpdir/g9-server" "$tmpdir/SHA256SUMS" bin/
+    rmdir "$tmpdir"
+  )
   ```
-  > v1.0.1 与 v1.0.0 共用的 `g9-server` 的 sha256：`b83b2143196917fdb296e2c3a02fdc33a824f8646c5e2a8b07ff11c2a8205546`
+  > v1.1.0 的 `g9-server` SHA256 为 `587f6a229beb63d7fcd3fcd3fc0c65da771817d26d253dab94857360889bc229`。
+  >
   > 预编译版以 `RUBY_PORTABLE=OFF` 在 Haswell（Xeon E5 v3）上编译，CPU 部分使用 AVX2/FMA 指令：需 Intel Haswell / AMD Zen 及更新的 CPU，并且必须配合上面锁定 digest 的镜像使用。更老的 CPU（如 Ivy Bridge / AMD FX）请用方式 B 并加 `RUBY_PORTABLE=ON`。
 - **方式 B（从源码一键复现编译，约 15–20 分钟）**：利用官方镜像内自带的 ROCm 7.14 + Clang + Ninja 自动打补丁并编译（无需宿主机安装 ROCm）：
   ```bash
@@ -178,7 +207,7 @@ docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e
 
 ### Step 4：准备模型与配置
 ```bash
-cp ruby-qwen4.conf.example ruby-qwen4.conf
+test -e ruby-qwen4.conf || cp ruby-qwen4.conf.example ruby-qwen4.conf
 # 编辑 ruby-qwen4.conf，将 MODEL_DIR 改成模型所在目录的绝对路径。
 # MODEL 必须填实际第 1 分片文件名。使用 ISTA-DASLab 原版时改为
 # MODEL="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
@@ -186,6 +215,18 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 # 环境预检（检查 Docker 权限、curl、GPU 设备、bin/g9-server、WebUI 文件、模型与 Engram 分片及软链接）
 ./scripts/ruby-qwen4-launcher.sh check
 ```
+
+#### 分块、系统提示和 Engram 缓存
+
+| 预设 | 64K | 80K | 128K | 256K | 512K |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `PCHUNK` | 256 | 128 | 512 | 512 | 256 |
+
+- 切换预设时会保存对应的分块大小。默认 `GEMM_V3="0"`、`MMQ_NC="8"`。如果桌面占用较多显存，可先尝试减小 `PCHUNK`。
+- `SYS_CHECKPOINT="1"` 对应 `G9_SYS_CHECKPOINT=1`。设为 `"0"` 并重启可关闭系统提示检查点。
+- 新二进制会请求 Linux 回收已完整拷入显存的权重页，保留 CPU 查表用的两类嵌入。需要保留原权重缓存时，在 `EXTRA_ENV` 中追加 `G9_KEEP_WEIGHT_CACHE=1`，多个变量用空格分隔。
+- `PREWARM_NGRAM="1"` 在服务就绪后低优先级预热第二分片，宿主机需要 Python 3.8+。脚本按 4 MiB 分块检查缺页并按缺页计数。可用内存接近 2.5 GiB 或空闲内存接近 1.25 GiB 时停止，实际驻留率随系统负载变化。
+- 设置 `PREWARM_NGRAM="0"` 可关闭自动预热。随时执行 `./scripts/ruby-qwen4-launcher.sh prewarm` 可手动启动，默认日志为 `~/.cache/ruby-qwen4/prewarm.log`。设置了 `XDG_CACHE_HOME` 时使用该目录。启动器的 `stop` 会终止预热。
 
 ### Step 5：一键启动并打开 WebUI
 ```bash
@@ -204,7 +245,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
   ```bash
   ./scripts/ruby-qwen4-launcher.sh 64k restart    # 64K 纯显存 KV
   ./scripts/ruby-qwen4-launcher.sh 80k restart    # 80K 纯显存 KV（16GB 极限）
-  ./scripts/ruby-qwen4-launcher.sh 128k restart   # 128K 内存 KV（显存余 1GB）
+  ./scripts/ruby-qwen4-launcher.sh 128k restart   # 128K 内存 KV
   ./scripts/ruby-qwen4-launcher.sh 256k restart   # 256K 内存 KV（默认推荐）
   ./scripts/ruby-qwen4-launcher.sh 512k restart   # 512K 内存 KV（建议配 IQ4_NL 表或 48GB+ 内存）
 
@@ -231,7 +272,7 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
    - 询问用户已有模型路径，或协助从 HuggingFace 下载 Part 1（`GSQ-RCO-IQ3_XXS`）+ Engram（`Q8_0` 或 `IQ4_NL`）并建好 `*-00002-of-00002.gguf` 软链接。
    - 若原 GGUF 未打 2026-12-07 MTP 补丁，使用 `apply_mtp_patch.py --in-place` 升级（旧头接受率低，可先关闭 MTP 或减小深度）。
 4. **写入配置并启动**：
-   - 生成 `ruby-qwen4.conf`（设好 `MODEL_DIR`、`MODEL`，16GB 卡默认使用 `256k` 预设：`CTX=262144, KV=q8_0, KV_HOST=1, KV_SLOTS=4096, PCHUNK=128, FIT_SPARE_MB=128, FIT_EXTRA_MB=128, R4=0, MTP=2, MTP_GAP=0`）。
+   - 生成 `ruby-qwen4.conf`（设好 `MODEL_DIR`、`MODEL`，16GB 卡默认使用 `256k` 预设：`CTX=262144, KV=q8_0, KV_HOST=1, KV_SLOTS=4096, PCHUNK=512, GEMM_V3=0, MMQ_NC=8, PREWARM_NGRAM=1, SYS_CHECKPOINT=1, FIT_SPARE_MB=128, FIT_EXTRA_MB=128, R4=0, MTP=2, MTP_GAP=0`）。
    - 执行 `./scripts/ruby-qwen4-launcher.sh check`，全部通过后执行 `./scripts/ruby-qwen4-launcher.sh start`。
 5. **端到端验收**：
    - `curl --noproxy '*' -sf http://127.0.0.1:18082/health` 返回 `{"status":"ok"}`。
@@ -263,10 +304,12 @@ cp ruby-qwen4.conf.example ruby-qwen4.conf
 ```text
 .
 ├── README.md                       # 完整文档与 AI 一键部署指引
+├── CHANGELOG.md                    # 版本变更与测试说明
 ├── LICENSE                         # MIT（与上游 ruby-gfx906 一致）
 ├── NOTICE                          # 第三方声明（上游与模型许可）
 ├── ruby-qwen4.conf.example         # 配置模板
 ├── patches/
+│   ├── weight-cache-drop.patch      # 回收已上传 GPU 的权重页缓存
 │   └── fit-16gb.patch              # 核心 10 行补丁：让 fit.cpp 读取 G9_PCHUNK / G9_FIT_SPARE_MB / G9_FIT_EXTRA_MB
 ├── scripts/
 │   ├── build-g9-server.sh          # 一键利用官方容器 ROCm 7.14 重编 bin/g9-server

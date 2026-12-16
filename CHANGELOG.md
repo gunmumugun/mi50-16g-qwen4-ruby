@@ -1,0 +1,21 @@
+# 更新记录
+
+## v1.1.0 (2026-12-16)
+
+- **新输入预填充**　五档预设分别采用 256、128、512、512、256 的 `PCHUNK`，增加 `GEMM_V3=0`、`MMQ_NC=8`。256K Host-KV 的 pp4096 从 533.5 提升到 710.2 tok/s，显存用量从 16.26 增至 16.56 GB。
+- **重复系统提示**　默认启用 `SYS_CHECKPOINT=1`。两次更换问题均复用 5,255 个 token，预填充从约 7.4 秒降至约 0.1 秒。首次请求仍需完整计算。测试组还修改了专家分组与 MTP 阈值，发布版沿用原有解码策略。详见 [README](README.md)。
+- **权重页缓存**　加入 [weight-cache-drop.patch](patches/weight-cache-drop.patch)。本机主分片页缓存从约 14.46 GB 降至 0.04–0.06 GB。设 `EXTRA_ENV="G9_KEEP_WEIGHT_CACHE=1"` 可保留。构建脚本会依次检查并应用 `patches/*.patch`。
+- **Engram 预热**　启动就绪后自动预热，也可以运行 `./scripts/ruby-qwen4-launcher.sh prewarm`。使用 `mincore` 跳过已驻留页，按缺页计算预算，并检查可用和空闲内存。本机重启后原脚本将 21.76 GB 表的驻留量从 12.32 提至 15.55 GB，随后按缺页补预热达到 20.51 GB（94.3%）。这是连续测量，起始状态不同。
+- **升级**　保留模型与个人配置，更新源码和 Release 二进制。旧配置如已指定 `PCHUNK`，请按当前预设调整。新版 `g9-server` 的 SHA256 为 `587f6a229beb63d7fcd3fcd3fc0c65da771817d26d253dab94857360889bc229`。
+
+## v1.0.1 (2026-12-15)
+
+- 加入每秒刷新的监控面板、思考深度切换和更完整的环境预检，补充分片软链接及原版模型配置说明。
+- 新配置使用 `MTP=2` 和 `MTP_GAP=0`，沿用 v1.0.0 二进制。
+
+## v1.0.0 (2026-12-14) — 初始发布
+
+- 新增 [`patches/fit-16gb.patch`](patches/fit-16gb.patch)，让 `fit.cpp` 读取 `G9_PCHUNK` / `G9_FIT_SPARE_MB` / `G9_FIT_EXTRA_MB`，突破 16GB `gfx906` 显卡运行 `Qwen4-35B-A3B` 的 12K 上下文限制。
+- 支持 `64K / 80K` 纯显存 KV 与 `128K / 256K / 512K` Host-KV（`G9_KV_HOST=1`）。
+- 集成零依赖离线单文件 WebUI（`/`）与流式 SSE 透明反代（`18082` 端口）。
+- 实测 `MTP=2, MTP_GAP=0`，256K 上下文解码达 120–136 tok/s。

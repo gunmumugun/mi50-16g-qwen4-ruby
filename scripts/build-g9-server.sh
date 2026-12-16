@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ============================================================
-# 从官方 ghcr.io/g0ldd1/ruby-gfx906:latest 镜像提取源码，打入
-# patches/fit-16gb.patch，并在容器内用 ROCm 7.14 + Ninja 编译出
-# bin/g9-server（无需宿主机安装 ROCm，也无需重新打 Docker 镜像）。
+# 从官方 ghcr.io/g0ldd1/ruby-gfx906 镜像提取源码，打入
+# patches/*.patch（fit-16gb + weight-cache-drop），并在容器内用
+# ROCm 7.14 + Ninja 编译出 bin/g9-server（无需宿主机安装 ROCm）。
 #
 # 可选环境变量：
 #   RUBY_PORTABLE=OFF  (默认，针对本机 CPU -march=native 优化，推荐自用)
@@ -18,7 +18,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_IMAGE="ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993"
 IMAGE="${IMAGE:-$DEFAULT_IMAGE}"
 RUBY_PORTABLE="${RUBY_PORTABLE:-OFF}"
-PATCH_FILE="$REPO_DIR/patches/fit-16gb.patch"
+PATCH_DIR="$REPO_DIR/patches"
 OUT_DIR="$REPO_DIR/bin"
 WORK_DIR="$REPO_DIR/tmp/ruby-src"
 
@@ -36,20 +36,29 @@ docker run --rm --entrypoint bash \
     -v "$WORK_DIR:/out" \
     "$IMAGE" -c "cp -a /opt/ruby/. /out/ && chown -R $(id -u):$(id -g) /out"
 
-echo "[3/4] 应用 16GB 显存预检补丁 ($PATCH_FILE)..."
+echo "[3/4] 应用补丁 ($PATCH_DIR/*.patch)..."
 # 在容器内打补丁（镜像自带 patch，宿主机无需安装）；先 dry-run，上游源码变化时给出明确提示
 docker run --rm --entrypoint bash \
     -v "$WORK_DIR:/work" \
-    -v "$PATCH_FILE:/fit-16gb.patch:ro" \
+    -v "$PATCH_DIR:/patches:ro" \
     -w /work \
     "$IMAGE" -c "
       set -e
-      if ! patch -p1 --dry-run < /fit-16gb.patch >/dev/null; then
-        echo '✖ 补丁无法应用：镜像内 src/core/fit.cpp 与本补丁基线不一致（上游可能已更新）。' >&2
-        echo '  请使用默认锁定的镜像 digest，或手动适配 patches/fit-16gb.patch。' >&2
+      shopt -s nullglob
+      patches=(/patches/*.patch)
+      if (( \${#patches[@]} == 0 )); then
+        echo '✖ 未找到任何补丁文件：/patches/*.patch' >&2
         exit 1
       fi
-      patch -p1 < /fit-16gb.patch
+      for pf in \"\${patches[@]}\"; do
+        echo \"  -> dry-run \$(basename \"\$pf\")\"
+        if ! patch -p1 --dry-run < \"\$pf\" >/dev/null; then
+          echo \"✖ 补丁无法应用：镜像内源码与 \$(basename \"\$pf\") 基线不一致（上游可能已更新）。\" >&2
+          echo '  请使用默认锁定的镜像 digest，或手动适配 patches/。' >&2
+          exit 1
+        fi
+        patch -p1 < \"\$pf\"
+      done
       chown -R $(id -u):$(id -g) /work
     "
 

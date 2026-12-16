@@ -6,15 +6,23 @@ MODEL="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"
 HOST="0.0.0.0"
 PORT="18082"
 
-# 默认：256K 内存 KV（16GB 显存最宽裕：显存占 ~16.2/17.2 GB，内存 KV 占 3.9 GB，~120-135 tok/s）
+# 默认：256K 内存 KV（显存仅占 ~16.56/17.16 GB，内存 KV 占 3.9 GB；64K 纯显存 KV 请改 KV_HOST="0" PCHUNK="256"）
 CTX="262144"
 KV="q8_0"
 KV_HOST="1"
 KV_SLOTS="4096"
-PCHUNK="128"
+PCHUNK="512"
 FIT_SPARE_MB="128"
 FIT_EXTRA_MB="128"
 R4="0"
+
+# Prefill 调优（实测 256K 下稳定 675–710 tok/s，+30%–35%；64K PCHUNK=256 下约 566–634 tok/s）
+GEMM_V3="0"
+MMQ_NC="8"
+# 启动就绪后在后台低优先级预读 Engram 表的缺页，减少冷启动随机读盘卡顿（1=开 / 0=关）
+PREWARM_NGRAM="1"
+# 复用相同的长系统提示和工具定义。设为 0 可恢复旧分块方式。
+SYS_CHECKPOINT="1"
 
 # 需配合 2026-12-07 新版 MTP 头（已打入 GGUF 或同目录放置独立 mtp-*.gguf）
 # 2026-12-14 实测：MTP=2, GAP=0 各深度普遍快于 MTP=3, GAP=4（128K 除外）

@@ -3,9 +3,9 @@
 # AMD MI50 / Radeon Pro VII 16GB (gfx906) —— Qwen4-35B-A3B Ruby 启动器
 #
 # 特性：
-#   - 复用下方 IMAGE 指定的官方镜像
+#   - 复用下方 IMAGE 指定的镜像
 #   - 挂载 16GB 解封定制版 bin/g9-server + 容器内置离线 WebUI (同端口聊天+API)
-#   - 默认 256K 内存 KV（显存仅占 ~16.2/17.2 GB，实测 ~120-135 tok/s）
+#   - 默认 256K 内存 KV（显存占用约 16.56/17.16 GB，实测 ~120-135 tok/s）
 #
 # 用法：
 #   ./scripts/ruby-qwen4-launcher.sh                          # 交互式菜单
@@ -13,6 +13,7 @@
 #   ./scripts/ruby-qwen4-launcher.sh status|logs|cmd          # 状态 / 日志 / 完整命令
 #   ./scripts/ruby-qwen4-launcher.sh 64k|80k|128k|256k|512k   # 切换预设并保存
 #   ./scripts/ruby-qwen4-launcher.sh check                    # 环境预检（不启动）
+#   ./scripts/ruby-qwen4-launcher.sh prewarm                  # 后台预热 Engram 表进系统内存
 #   ./scripts/ruby-qwen4-launcher.sh effort <default|off|low|high|xhigh>  # 切换思考深度档位（支持热更新）
 # ============================================================
 
@@ -38,10 +39,14 @@ CTX="262144"
 KV="q8_0"
 KV_HOST="1"
 KV_SLOTS="4096"
-PCHUNK="128"
+PCHUNK="512"
 FIT_SPARE_MB="128"
 FIT_EXTRA_MB="128"
 R4="0"
+GEMM_V3="0"
+MMQ_NC="8"
+PREWARM_NGRAM="1"
+SYS_CHECKPOINT="1"
 MTP="2"
 MTP_GAP="0"
 REASONING_EFFORT="default"
@@ -63,10 +68,14 @@ CTX="${CTX:-262144}"
 KV="${KV:-q8_0}"
 KV_HOST="${KV_HOST:-1}"
 KV_SLOTS="${KV_SLOTS:-4096}"
-PCHUNK="${PCHUNK:-128}"
+PCHUNK="${PCHUNK:-512}"
 FIT_SPARE_MB="${FIT_SPARE_MB:-128}"
 FIT_EXTRA_MB="${FIT_EXTRA_MB:-128}"
 R4="${R4:-0}"
+GEMM_V3="${GEMM_V3:-0}"
+MMQ_NC="${MMQ_NC:-8}"
+PREWARM_NGRAM="${PREWARM_NGRAM:-1}"
+SYS_CHECKPOINT="${SYS_CHECKPOINT:-1}"
 MTP="${MTP:-2}"
 MTP_GAP="${MTP_GAP:-0}"
 REASONING_EFFORT="${REASONING_EFFORT:-default}"
@@ -130,6 +139,10 @@ PCHUNK="$PCHUNK"
 FIT_SPARE_MB="$FIT_SPARE_MB"
 FIT_EXTRA_MB="$FIT_EXTRA_MB"
 R4="$R4"
+GEMM_V3="$GEMM_V3"
+MMQ_NC="$MMQ_NC"
+PREWARM_NGRAM="$PREWARM_NGRAM"
+SYS_CHECKPOINT="$SYS_CHECKPOINT"
 MTP="$MTP"
 MTP_GAP="$MTP_GAP"
 REASONING_EFFORT="$REASONING_EFFORT"
@@ -143,15 +156,15 @@ EOF
 
 apply_preset() {
     case "$1" in
-        64k|65536)   CTX="65536";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        64k|65536)   CTX="65536";  KV="q8_0"; KV_HOST="0"; PCHUNK="256"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
         80k|81920)   CTX="81920";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; FIT_SPARE_MB="96";  FIT_EXTRA_MB="96"  ;;
-        128k|131072) CTX="131072"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
-        256k|262144) CTX="262144"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
-        512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="128"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        128k|131072) CTX="131072"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="512"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        256k|262144) CTX="262144"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="512"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="256"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
         *) echo "未知预设：$1（可选：64k | 80k | 128k | 256k | 512k）" >&2; return 1 ;;
     esac
     save_conf
-    echo "✔ 已切换预设：$1 (CTX=$CTX, KV=$KV, KV_HOST=$KV_HOST, PCHUNK=$PCHUNK, MTP=$MTP, GAP=$MTP_GAP)"
+    echo "✔ 已切换预设：$1 (CTX=$CTX, KV=$KV, KV_HOST=$KV_HOST, PCHUNK=$PCHUNK, V3=$GEMM_V3, NC=$MMQ_NC, SYS_CKPT=$SYS_CHECKPOINT, MTP=$MTP, GAP=$MTP_GAP)"
 }
 
 apply_effort() {
@@ -201,6 +214,9 @@ build_cmd() {
         -e "RUBY_DEFAULT_REASONING_EFFORT=${REASONING_EFFORT}"
         -e "G9_R4=${R4}"
         -e "G9_PCHUNK=${PCHUNK}"
+        -e "G9_GEMM_V3=${GEMM_V3}"
+        -e "G9_MMQ_NC=${MMQ_NC}"
+        -e "G9_SYS_CHECKPOINT=${SYS_CHECKPOINT}"
         -e "G9_FIT_SPARE_MB=${FIT_SPARE_MB}"
         -e "G9_FIT_EXTRA_MB=${FIT_EXTRA_MB}"
     )
@@ -291,8 +307,129 @@ preflight() {
     return $rc
 }
 
+PREWARM_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/$CONTAINER_NAME"
+PREWARM_PID_FILE="$PREWARM_DIR/prewarm.pid"
+PREWARM_LOG_FILE="$PREWARM_DIR/prewarm.log"
+
+resolve_ngram_path() {
+    local part
+    [[ "$MODEL" =~ ^(.*)-00001-of-00002\.gguf$ ]] || return 1
+    part="$MODEL_DIR/${BASH_REMATCH[1]}-00002-of-00002.gguf"
+    [[ -f "$part" && -r "$part" && -s "$part" ]] || return 1
+    readlink -f -- "$part"
+}
+
+stop_prewarm() {
+    local pid
+    if [[ -f "$PREWARM_PID_FILE" ]]; then
+        read -r pid < "$PREWARM_PID_FILE" || pid=""
+        if [[ "$pid" =~ ^[1-9][0-9]*$ && -r /proc/$pid/cmdline ]] &&
+           grep -zFxq -- '--ruby-engram' "/proc/$pid/cmdline" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+        rm -f -- "$PREWARM_PID_FILE"
+    fi
+}
+
+prewarm_ngram() {
+    local force="${1:-0}" ng
+    [[ "$force" == "1" || "$PREWARM_NGRAM" == "1" ]] || return 0
+    if ! ng="$(resolve_ngram_path)" || ! command -v python3 >/dev/null 2>&1; then
+        echo "跳过预热，请检查 Python 3 和模型的第 2 分片。" >&2
+        [[ "$force" != "1" ]]
+        return
+    fi
+    mkdir -p -m 700 "$PREWARM_DIR" || return 1
+    stop_prewarm
+    local -a prio=()
+    command -v ionice >/dev/null 2>&1 && prio+=( ionice -c 3 )
+    command -v nice >/dev/null 2>&1 && prio+=( nice -n 19 )
+    nohup "${prio[@]}" python3 -u - --ruby-engram "$ng" >"$PREWARM_LOG_FILE" 2>&1 <<'PY' &
+#!/usr/bin/env python3
+"""Linux 上按缺页数预热一个可读的本地 Engram 文件。用法见 --help。"""
+import argparse
+import ctypes
+import mmap
+import os
+import time
+from pathlib import Path
+
+GiB = 1024**3
+MiB = 1024**2
+PAGE = mmap.PAGESIZE
+CHUNK = 4 * MiB
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+libc.mincore.restype = ctypes.c_int
+
+def memory():
+    with open('/proc/meminfo') as f:
+        info = {v[0][:-1]: int(v[1])*1024 for v in map(str.split, f) if len(v) >= 2}
+    return info['MemAvailable'], info['MemFree']
+
+def pages(addr, size):
+    buf = (ctypes.c_ubyte * ((size + PAGE - 1) // PAGE))()
+    if libc.mincore(addr, size, buf):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return bytes(buf).translate(bytes(i & 1 for i in range(256)))
+
+def warm(path, reserve, free_floor, dry_run):
+    t0 = time.monotonic()
+    with path.open('rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        if size <= 0 or not path.is_file():
+            raise ValueError('请指定有效的 Engram 文件')
+        # ACCESS_COPY 仅用于 ctypes 获取地址。全程只读，不写入文件或映射。
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as mm:
+            addr = ctypes.addressof(ctypes.c_char.from_buffer(mm))
+            before = min(size, pages(addr,size).count(1)*PAGE)
+            avail, free = memory()
+            budget = max(0, min(size, avail-reserve) - before)
+            print(f'预热前 {before/1e9:.2f}/{size/1e9:.2f} GB，计划最多触及 {budget/1e9:.2f} GB 缺页',flush=True)
+            if dry_run or budget < PAGE:
+                return
+            count = 0
+            for off in range(0,size,CHUNK):
+                if count*PAGE + PAGE > budget:
+                    break
+                length = min(CHUNK, size-off)
+                vec = pages(addr+off, length)
+                if 0 not in vec:
+                    continue
+                avail, free = memory()
+                if avail < reserve+CHUNK or free < free_floor+CHUNK:
+                    print('达到内存保留阈值，停止预热。')
+                    break
+                if (count + vec.count(0))*PAGE <= budget:
+                    mm.madvise(mmap.MADV_WILLNEED,off,length)
+                pos = vec.find(b'\x00')
+                while pos >= 0 and (count+1)*PAGE <= budget:
+                    _ = mm[off+pos*PAGE]
+                    count += 1
+                    pos = vec.find(b'\x00',pos+1)
+            after = min(size, pages(addr,size).count(1)*PAGE)
+            print(f'触及 {count*PAGE/1e9:.2f} GB 缺页，预热后 {after/1e9:.2f}/{size/1e9:.2f} GB ({100*after/size:.1f}%)，耗时 {time.monotonic()-t0:.1f}s')
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ruby-engram', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('file', type=Path,help='Engram 表或指向它的第二分片软链接')
+    parser.add_argument('--dry-run',action='store_true',help='只统计页缓存')
+    parser.add_argument('--reserve-gib',default=2.5,type=float,help='MemAvailable 保留量，默认 2.5 GiB')
+    parser.add_argument('--free-gib',default=1.25,type=float,help='MemFree 保留量，默认 1.25 GiB')
+    args = parser.parse_args()
+    if not (args.reserve_gib>=args.free_gib>=0):
+        parser.error('要求 reserve-gib >= free-gib >= 0')
+    warm(args.file, int(args.reserve_gib*GiB), int(args.free_gib*GiB), args.dry_run)
+PY
+    echo $! > "$PREWARM_PID_FILE"
+    echo "  Engram 后台预热已启动，日志位于 $PREWARM_LOG_FILE"
+}
+
 start_server() {
     preflight || return 1
+    stop_prewarm
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
     build_cmd
     if ! "${DOCKER_CMD[@]}" >/dev/null; then
@@ -316,6 +453,7 @@ start_server() {
             echo "  实时监控  ：http://127.0.0.1:${PORT}/monitor"
             echo "  API 接口  ：http://127.0.0.1:${PORT}/v1 (Open WebUI: http://host.docker.internal:${PORT}/v1)"
             docker logs "$CONTAINER_NAME" 2>&1 | grep -E "fit:|host KV:|VRAM |on http://" || true
+            prewarm_ngram
             return 0
         fi
         printf "\r  加载中... %3d s" "$i"
@@ -326,6 +464,7 @@ start_server() {
 }
 
 stop_server() {
+    stop_prewarm
     if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"; then
         docker rm -f "$CONTAINER_NAME" >/dev/null
         echo "✔ 已停止并移除 $CONTAINER_NAME"
@@ -356,7 +495,7 @@ show_status_banner() {
 show_status() {
     echo "════════════ Ruby Qwen4 状态 ════════════"
     docker ps -a --filter "name=^/${CONTAINER_NAME}$" --format '容器: {{.Names}} | 状态: {{.Status}} | 端口: {{.Ports}}' || true
-    echo "配置: CTX=$CTX | KV=$KV | KV_HOST=$KV_HOST | PCHUNK=$PCHUNK | MTP=$MTP(gap=$MTP_GAP) | 思考=$REASONING_EFFORT"
+    echo "配置: CTX=$CTX | KV=$KV | KV_HOST=$KV_HOST | PCHUNK=$PCHUNK | V3=$GEMM_V3 | NC=$MMQ_NC | MTP=$MTP(gap=$MTP_GAP) | 思考=$REASONING_EFFORT"
     vram_line
     ram_line
     if curl -sf --noproxy '*' --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
@@ -431,11 +570,11 @@ preset_menu() {
     local p
     echo
     echo "════════════ 上下文预设 ════════════"
-    echo " 1)  64K  纯显存 KV (KV=q8_0, KV_HOST=0, 显存 ~16.8/17.2 GB)"
-    echo " 2)  80K  纯显存 KV (KV=q8_0, KV_HOST=0, 显存极限 ~17.0/17.2 GB)"
-    echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.1 GB / 内存KV 1.9 GB)"
-    echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.2 GB / 内存KV 3.9 GB) ← 推荐默认"
-    echo " 5) 512K  内存 KV   (KV=q8_0, KV_HOST=1, 显存 ~16.4 GB / 内存KV 7.8 GB)"
+    echo " 1)  64K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=256, 显存 ~16.87/17.16 GB)"
+    echo " 2)  80K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=128, 显存极限 ~17.0/17.16 GB)"
+    echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=512, 显存 ~16.46 GB / 内存KV 1.9 GB)"
+    echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=512, 显存 ~16.56 GB / 内存KV 3.9 GB) ← 推荐默认"
+    echo " 5) 512K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=256, 显存 ~16.53 GB / 内存KV 7.8 GB)"
     echo " 6) 自定义 CTX 数值"
     echo " 0) 返回"
     printf "请选择: "
@@ -456,7 +595,7 @@ mtp_menu() {
     local p
     echo
     echo "════════════ MTP 投机解码设置 ════════════"
-    echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（0=固定深度推荐，4=自适应）"
+    echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（0=关闭差值阈值，4=自适应）"
     echo " 1) 设置 MTP 深度 ($MTP)"
     echo " 2) 设置 G9_MTP_GAP ($MTP_GAP)"
     echo " 3) 推荐组合：MTP=2, GAP=0（2026-12-14 实测各深度普遍快于 MTP=3, GAP=4）"
@@ -466,7 +605,7 @@ mtp_menu() {
     IFS= read -r p || return
     case "$p" in
         1) MTP="$(ask_num "MTP 深度 (0..4)" "$MTP")" ;;
-        2) MTP_GAP="$(ask_num "G9_MTP_GAP (0=固定深度, 4=自适应)" "$MTP_GAP")" ;;
+        2) MTP_GAP="$(ask_num "G9_MTP_GAP (0=关闭差值阈值, 4=按差值限制)" "$MTP_GAP")" ;;
         3) MTP="2"; MTP_GAP="0" ;;
         4) MTP="0"; MTP_GAP="0" ;;
         0) return ;;
@@ -515,6 +654,10 @@ edit_params_menu() {
     KV_HOST="$(ask "内存 KV 开关 [G9_KV_HOST: 1=开 / 0=关]" "$KV_HOST")"
     KV_SLOTS="$(ask_num "内存 KV 显存热点块数 [G9_KV_SLOTS >= 4096]" "$KV_SLOTS")"
     PCHUNK="$(ask_num "预填充块大小 [G9_PCHUNK]" "$PCHUNK")"
+    GEMM_V3="$(ask "密集 GEMM V3 路径 [G9_GEMM_V3: 0=更快k_mmq / 1=默认]" "$GEMM_V3")"
+    MMQ_NC="$(ask_num "MoE MMQ 列宽 [G9_MMQ_NC: 8推荐 / 16]" "$MMQ_NC")"
+    PREWARM_NGRAM="$(ask "启动后后台预热 Engram 表 [PREWARM_NGRAM: 1=开 / 0=关]" "$PREWARM_NGRAM")"
+    SYS_CHECKPOINT="$(ask "系统提示检查点 [SYS_CHECKPOINT: 1=开 / 0=关]" "$SYS_CHECKPOINT")"
     FIT_SPARE_MB="$(ask_num "预检安全余量 MB [G9_FIT_SPARE_MB]" "$FIT_SPARE_MB")"
     FIT_EXTRA_MB="$(ask_num "预检额外余量 MB [G9_FIT_EXTRA_MB]" "$FIT_EXTRA_MB")"
     R4="$(ask "2D 权重 4-bit 重排 [G9_R4: 0=关 / 1=开]" "$R4")"
@@ -540,7 +683,7 @@ main_menu() {
         echo "  模型    : $MODEL"
         echo "  目录    : $MODEL_DIR"
         echo "  上下文  : $CTX  |  KV=$KV  |  KV_HOST=$KV_HOST (slots=$KV_SLOTS)"
-        echo "  MTP     : depth=$MTP  |  gap=$MTP_GAP  |  PCHUNK=$PCHUNK  |  R4=$R4"
+        echo "  MTP     : depth=$MTP  |  gap=$MTP_GAP  |  PCHUNK=$PCHUNK  |  V3=$GEMM_V3  |  NC=$MMQ_NC  |  PREWARM=$PREWARM_NGRAM  |  SYS_CKPT=$SYS_CHECKPOINT"
         echo "  思考深度: $REASONING_EFFORT  (可选: default / off / low / high / xhigh)"
         echo "  监听    : ${HOST}:${PORT}  (本机 http://127.0.0.1:${PORT}/)"
         vram_line
@@ -600,6 +743,7 @@ else
         logs)    docker logs -f --tail 80 "$CONTAINER_NAME" ;;
         cmd)     build_cmd; printf "%q " "${DOCKER_CMD[@]}"; echo ;;
         check)   preflight && echo "✔ 预检通过，可执行 start" ;;
+        prewarm) prewarm_ngram 1 ;;
         64k|80k|128k|256k|512k)
             apply_preset "$1" || exit 1
             if [[ "${2:-}" == "restart" || "${2:-}" == "start" ]]; then stop_server; start_server; fi
@@ -613,7 +757,7 @@ else
             if [[ "${3:-}" == "restart" ]]; then stop_server; start_server; fi
             ;;
         *)
-            echo "用法: $0 [start|stop|restart|status|logs|cmd|check|64k|80k|128k|256k|512k|effort <档位>]"
+            echo "用法: $0 [start|stop|restart|status|logs|cmd|check|prewarm|64k|80k|128k|256k|512k|effort <档位>]"
             echo "不带参数直接运行即可打开交互式菜单。"
             exit 1
             ;;
