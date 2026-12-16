@@ -6,17 +6,20 @@ MODEL="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"
 HOST="0.0.0.0"
 PORT="18082"
 
-# 默认：256K 内存 KV（显存仅占 ~16.56/17.16 GB，内存 KV 占 3.9 GB；64K 纯显存 KV 请改 KV_HOST="0" PCHUNK="256"）
+# 默认 256K 内存 KV，检查点使用主机锁页内存。显存紧张时可将 PCHUNK 调回 512。
 CTX="262144"
 KV="q8_0"
 KV_HOST="1"
 KV_SLOTS="4096"
-PCHUNK="512"
+PCHUNK="768"
+CKPT_VRAM="0"
+ATTN_NCH="65"
+QSA_QG="64"
 FIT_SPARE_MB="128"
 FIT_EXTRA_MB="128"
 R4="0"
 
-# Prefill 调优（实测 256K 下稳定 675–710 tok/s，+30%–35%；64K PCHUNK=256 下约 566–634 tok/s）
+# Prefill 调优，实测数据见 README
 GEMM_V3="0"
 MMQ_NC="8"
 # 启动就绪后在后台低优先级预读 Engram 表的缺页，减少冷启动随机读盘卡顿（1=开 / 0=关）

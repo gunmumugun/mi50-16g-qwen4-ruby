@@ -5,7 +5,7 @@
 # 特性：
 #   - 复用下方 IMAGE 指定的镜像
 #   - 挂载 16GB 解封定制版 bin/g9-server + 容器内置离线 WebUI (同端口聊天+API)
-#   - 默认 256K 内存 KV（显存占用约 16.56/17.16 GB，实测 ~120-135 tok/s）
+#   - 默认 256K 内存 KV（PCHUNK=768，检查点使用主机锁页内存）
 #
 # 用法：
 #   ./scripts/ruby-qwen4-launcher.sh                          # 交互式菜单
@@ -39,7 +39,10 @@ CTX="262144"
 KV="q8_0"
 KV_HOST="1"
 KV_SLOTS="4096"
-PCHUNK="512"
+PCHUNK="768"
+CKPT_VRAM="0"
+ATTN_NCH="65"
+QSA_QG="64"
 FIT_SPARE_MB="128"
 FIT_EXTRA_MB="128"
 R4="0"
@@ -68,7 +71,10 @@ CTX="${CTX:-262144}"
 KV="${KV:-q8_0}"
 KV_HOST="${KV_HOST:-1}"
 KV_SLOTS="${KV_SLOTS:-4096}"
-PCHUNK="${PCHUNK:-512}"
+PCHUNK="${PCHUNK:-768}"
+CKPT_VRAM="${CKPT_VRAM:-0}"
+ATTN_NCH="${ATTN_NCH:-65}"
+QSA_QG="${QSA_QG:-64}"
 FIT_SPARE_MB="${FIT_SPARE_MB:-128}"
 FIT_EXTRA_MB="${FIT_EXTRA_MB:-128}"
 R4="${R4:-0}"
@@ -136,6 +142,9 @@ KV="$KV"
 KV_HOST="$KV_HOST"
 KV_SLOTS="$KV_SLOTS"
 PCHUNK="$PCHUNK"
+CKPT_VRAM="$CKPT_VRAM"
+ATTN_NCH="$ATTN_NCH"
+QSA_QG="$QSA_QG"
 FIT_SPARE_MB="$FIT_SPARE_MB"
 FIT_EXTRA_MB="$FIT_EXTRA_MB"
 R4="$R4"
@@ -156,11 +165,11 @@ EOF
 
 apply_preset() {
     case "$1" in
-        64k|65536)   CTX="65536";  KV="q8_0"; KV_HOST="0"; PCHUNK="256"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
-        80k|81920)   CTX="81920";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; FIT_SPARE_MB="96";  FIT_EXTRA_MB="96"  ;;
-        128k|131072) CTX="131072"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="512"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
-        256k|262144) CTX="262144"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="512"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
-        512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="256"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        64k|65536)   CTX="65536";  KV="q8_0"; KV_HOST="0"; PCHUNK="256"; CKPT_VRAM="0"; ATTN_NCH="65"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        80k|81920)   CTX="81920";  KV="q8_0"; KV_HOST="0"; PCHUNK="128"; CKPT_VRAM="0"; ATTN_NCH="65"; FIT_SPARE_MB="96";  FIT_EXTRA_MB="96"  ;;
+        128k|131072) CTX="131072"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="768"; CKPT_VRAM="0"; ATTN_NCH="65"; QSA_QG="64"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        256k|262144) CTX="262144"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="768"; CKPT_VRAM="0"; ATTN_NCH="65"; QSA_QG="64"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
+        512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="256"; CKPT_VRAM="0"; ATTN_NCH="65"; QSA_QG="64"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
         *) echo "未知预设：$1（可选：64k | 80k | 128k | 256k | 512k）" >&2; return 1 ;;
     esac
     save_conf
@@ -214,6 +223,9 @@ build_cmd() {
         -e "RUBY_DEFAULT_REASONING_EFFORT=${REASONING_EFFORT}"
         -e "G9_R4=${R4}"
         -e "G9_PCHUNK=${PCHUNK}"
+        -e "G9_CKPT_VRAM=${CKPT_VRAM}"
+        -e "G9_ATTN_NCH=${ATTN_NCH}"
+        -e "G9_QSA_QG=${QSA_QG}"
         -e "G9_GEMM_V3=${GEMM_V3}"
         -e "G9_MMQ_NC=${MMQ_NC}"
         -e "G9_SYS_CHECKPOINT=${SYS_CHECKPOINT}"
@@ -572,8 +584,8 @@ preset_menu() {
     echo "════════════ 上下文预设 ════════════"
     echo " 1)  64K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=256, 显存 ~16.87/17.16 GB)"
     echo " 2)  80K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=128, 显存极限 ~17.0/17.16 GB)"
-    echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=512, 显存 ~16.46 GB / 内存KV 1.9 GB)"
-    echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=512, 显存 ~16.56 GB / 内存KV 3.9 GB) ← 推荐默认"
+    echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=768, 内存KV 1.9 GB)"
+    echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=768, 内存KV 3.9 GB) ← 推荐默认"
     echo " 5) 512K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=256, 显存 ~16.53 GB / 内存KV 7.8 GB)"
     echo " 6) 自定义 CTX 数值"
     echo " 0) 返回"
@@ -652,8 +664,11 @@ edit_params_menu() {
     CTX="$(ask_num "上下文 [CTX]" "$CTX")"
     KV="$(ask "KV 类型 [q8_0 / f16]" "$KV")"
     KV_HOST="$(ask "内存 KV 开关 [G9_KV_HOST: 1=开 / 0=关]" "$KV_HOST")"
-    KV_SLOTS="$(ask_num "内存 KV 显存热点块数 [G9_KV_SLOTS >= 4096]" "$KV_SLOTS")"
+    KV_SLOTS="$(ask_num "内存 KV 显存热点块数 [G9_KV_SLOTS >= 1024]" "$KV_SLOTS")"
     PCHUNK="$(ask_num "预填充块大小 [G9_PCHUNK]" "$PCHUNK")"
+    CKPT_VRAM="$(ask_num "显存 Checkpoint 槽数 [G9_CKPT_VRAM: 0=全内存 / 1..4]" "$CKPT_VRAM")"
+    ATTN_NCH="$(ask_num "稠密注意力分块数 [G9_ATTN_NCH: 65省显存 / 256]" "$ATTN_NCH")"
+    QSA_QG="$(ask_num "QSA 批分组 [G9_QSA_QG: 64默认 / 32省显存]" "$QSA_QG")"
     GEMM_V3="$(ask "密集 GEMM V3 路径 [G9_GEMM_V3: 0=更快k_mmq / 1=默认]" "$GEMM_V3")"
     MMQ_NC="$(ask_num "MoE MMQ 列宽 [G9_MMQ_NC: 8推荐 / 16]" "$MMQ_NC")"
     PREWARM_NGRAM="$(ask "启动后后台预热 Engram 表 [PREWARM_NGRAM: 1=开 / 0=关]" "$PREWARM_NGRAM")"

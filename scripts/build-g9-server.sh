@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================
 # 从官方 ghcr.io/g0ldd1/ruby-gfx906 镜像提取源码，打入
-# patches/*.patch（fit-16gb + weight-cache-drop），并在容器内用
+# patches/*.patch（fit-16gb + vram-reclaim + weight-cache-drop），并在容器内用
 # ROCm 7.14 + Ninja 编译出 bin/g9-server（无需宿主机安装 ROCm）。
 #
 # 可选环境变量：

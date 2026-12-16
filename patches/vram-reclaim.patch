@@ -1,0 +1,96 @@
+--- a/src/core/fit.cpp	2026-12-16 07:37:47.898745813 +0000
++++ b/src/core/fit.cpp	2026-12-16 07:11:15.751938280 +0000
+@@ -67,7 +67,8 @@
+     }
+     const size_t rb = kv_q8 ? 16 + c.head_dim : 2 * c.head_dim;
+     p.per_token = (size_t) n_attn * 2 * c.n_head_kv * rb;
+-    p.per_token_all = (size_t) c.n_head * 4;
++    const bool attn_old = !kv_q8 && (getenv("G9_ATTN_OLD") != nullptr || c.head_dim != 256 || c.n_head / c.n_head_kv > 8);
++    p.per_token_all = attn_old ? (size_t) c.n_head * 4 : 0;
+     size_t host_slot = 0;
+     size_t qsa_fixed = 0;
+     if (c.qwen4 && c.idx_pool > 0) {   // QSA (qwen4_qsa.inc): pooled indexer keys, scores; raw keys (n_ctx rows, host KV: a ring)
+@@ -75,7 +76,7 @@
+         const bool host = kh && atoi(kh) != 0;
+         const size_t DI = c.idx_dim, P = c.idx_pool, H = 2048;
+         const size_t QG = getenv("G9_QSA_QG") ? std::max(5, atoi(getenv("G9_QSA_QG"))) : 64;
+-        const size_t S = getenv("G9_KV_SLOTS") ? std::max(4096, atoi(getenv("G9_KV_SLOTS"))) : 8192;
++        const size_t S = getenv("G9_KV_SLOTS") ? std::max(1024, atoi(getenv("G9_KV_SLOTS"))) : 8192;
+         p.per_token += (size_t) n_attn * DI * 2 / P + QG * 4 / P + (host ? 8 / P : (size_t) n_attn * DI * 2);
+         qsa_fixed = std::max((size_t) 65 * QG * c.n_head * (c.head_dim + 2) * 4, (size_t) (kv_q8 || host ? 0 : 512) * c.n_head * 2310 * 4);   // attention partials / the prompt kernels (qwen4_qsread.inc)
+         if (host) {
+--- a/src/models/qwen4-35b-a3b/qwen4_qsa.inc	2026-12-13 13:55:24.000000000 +0000
++++ b/src/models/qwen4-35b-a3b/qwen4_qsa.inc	2026-12-16 07:11:15.753938304 +0000
+@@ -384,7 +384,7 @@
+     const int run = std::max({pc, (int) NMAX, (int) BMAX}) + QSA_LAG;
+     return std::max(2048, (run + 3) / 4 * 4);
+ }
+-int Qwen35::qsa_slots() { static const int s = getenv("G9_KV_SLOTS") ? std::max(4096, atoi(getenv("G9_KV_SLOTS"))) : 8192; return s; }
++int Qwen35::qsa_slots() { static const int s = getenv("G9_KV_SLOTS") ? std::max(1024, atoi(getenv("G9_KV_SLOTS"))) : 8192; return s; }
+ int Qwen35::qsa_group() { static const int g = getenv("G9_QSA_QG") ? std::max((int) NMAX, atoi(getenv("G9_QSA_QG"))) : 64; return g; }
+ 
+ // G9_QSA_RD: queries a launch of the prompt attention without partials (qwen4_qsread.inc); 0: k_attn_sel + k_attn_combine.
+--- a/src/models/qwen3.8-27b/qwen35.hip	2026-12-13 13:55:24.000000000 +0000
++++ b/src/models/qwen3.8-27b/qwen35.hip	2026-12-16 07:11:15.800515035 +0000
+@@ -2554,9 +2554,9 @@
+     hpend_.alloc(HW * 4); hcat_.alloc(NB * HW * 4);
+     tkv_.alloc(((size_t) ((c.n_vocab + 4095) / 4096) + 1) * 512 * 4); tki_.alloc(((size_t) ((c.n_vocab + 4095) / 4096) + 1) * 512 * 4);
+     G9_CK(hipHostMalloc((void **) &tk_host_, 1024 * 4));
+-    scores_.alloc((size_t) c.n_head * o.n_ctx * 4);
+     attn_part_.alloc((size_t) attn_nch() * std::max<size_t>(NM, BMAX) * c.n_head * (c.head_dim + 2) * 4);   // k_attn_split(q): <= attn_nch() chunks, NMAX tokens or BMAX batched columns
+     attn_old_ = !kvq8_ && (getenv("G9_ATTN_OLD") != nullptr || c.head_dim != 256 || c.n_head / c.n_head_kv > 8);
++    if (attn_old_) scores_.alloc((size_t) c.n_head * o.n_ctx * 4);
+     hrow_.resize(NB * E);
+     if (c.qwen4) {
+         const size_t HC = c.hc, NL = (size_t) (c.hc_rank + c.hc + 63) / 64 * 64;   // down_inject rows (v4: padded to 64)
+--- a/tools/g9-server.cpp	2026-12-13 13:55:24.000000000 +0000
++++ b/tools/g9-server.cpp	2026-12-16 07:11:15.802997824 +0000
+@@ -266,6 +266,12 @@
+ static size_t vision_vram = 0;   // --mmproj: what the vision model will take of the card, loaded after the engine
+ static int chat_resume_min = 512;
+ 
++// G9_CKPT_VRAM: VRAM checkpoints kept per slot (0: pinned host RAM only; unset: max(1, 4 / n_slots)).
++static int ckpt_vram_per_slot(int n_slots) {
++    if (const char * e = getenv("G9_CKPT_VRAM")) return std::max(0, atoi(e));
++    return std::max(1, 4 / std::max(1, n_slots));
++}
++
+ class Engine : public GenEngine {
+ public:
+     bool kv_host() const override { return m_->kv_host(); }
+@@ -282,7 +288,7 @@
+         if (mtp_d_ > 0 && !m_->has_mtp()) { fprintf(stderr, "g9-server: no MTP head: --mtp off\n"); mtp_d_ = 0; }
+         if (draft_vocab > 0) m_->mtp_vocab = draft_vocab;   // the draft lm_head scores only ids 0 .. N - 1 (the verify is exact)
+         S_.resize(n_slots);
+-        const int nv = std::max(1, 4 / n_slots);   // checkpoints a slot kept in VRAM (~160 MB each); the rest go to host RAM
++        const int nv = ckpt_vram_per_slot(n_slots);   // checkpoints a slot kept in VRAM; the rest go to host RAM
+         for (int s = 0; s < n_slots; ++s) {        // each slot's state buffers keep their addresses, so a store per slot
+             m_->use_slot(s);
+             S_[s].ck = std::make_unique<CheckpointStore>(m_->state_regions(), nv, ((size_t) 4 << 30) / n_slots);
+@@ -1491,7 +1497,7 @@
+         InkOptions o; o.n_ctx = n_ctx; o.kv_q8 = kv_q8;
+         if (getenv("G9_INK_UB")) o.n_ubatch = atoi(getenv("G9_INK_UB"));
+         m_ = std::make_unique<Inkling>(f_, mc_.ink, o);
+-        ck_ = std::make_unique<CheckpointStore>(m_->state_regions(), 4, (size_t) 4 << 30);
++        ck_ = std::make_unique<CheckpointStore>(m_->state_regions(), ckpt_vram_per_slot(1), (size_t) 4 << 30);
+         warmup();
+     }
+     // G9_WARMUP (default 1; --no-warmup): at load, a dummy prompt of one ubatch + 160 tokens through forward, its last
+@@ -1722,7 +1728,7 @@
+         if (getenv("G9_INK_UB")) o.n_ubatch = atoi(getenv("G9_INK_UB"));
+         m_ = std::make_unique<Inkling>(f_, mc_.ink, o);
+         S_.resize(m_->n_slots());
+-        const int nv = std::max(1, 4 / (int) S_.size());
++        const int nv = ckpt_vram_per_slot((int) S_.size());
+         for (int s = 0; s < (int) S_.size(); ++s) {   // a store a slot (each slot's state keeps its addresses)
+             m_->use_slot(s);
+             S_[s].ck = std::make_unique<CheckpointStore>(m_->state_regions(), nv, ((size_t) 4 << 30) / S_.size());
+@@ -2275,7 +2281,7 @@
+                 if (cards.size() > 1 || cards[0]) G9_CK(hipSetDevice(cards[i]));
+                 struct stat sd;
+                 if (!dflash_path.empty() && stat(dflash_path.c_str(), &sd) == 0) fit_extra = DFlash2::vram_bytes((size_t) sd.st_size, per);
+-                n_ctx = fit_qwen_ctx(ff, mc.qwen, mtp_d > 0, kv_q8, std::max(1, 4 / per), mtp_file, n_ctx, ctx_given, per, argv[1]);
++                n_ctx = fit_qwen_ctx(ff, mc.qwen, mtp_d > 0, kv_q8, ckpt_vram_per_slot(per), mtp_file, n_ctx, ctx_given, per, argv[1]);
+             }
+         }
+     } catch (const std::exception & e) { fprintf(stderr, "g9-server: %s\n", e.what()); return 1; }

@@ -1,5 +1,23 @@
 # 更新记录
 
+## v1.1.1 (2026-12-16)
+
+128K 和 256K 内存 KV 预设采用 `PCHUNK=768`、`CKPT_VRAM=0`、`ATTN_NCH=65`、`QSA_QG=64`、`KV_SLOTS=4096`。64K、80K、512K 的分块大小保持不变。
+
+本机 256K Host-KV 对照结果如下。两组同时调整了分块与显存配置，其他机器的可用显存会随桌面负载变化。
+
+| 指标 | 原配置 512 | 新配置 768 |
+| --- | ---: | ---: |
+| 701 token 预填充 | 674.2 tok/s | 733.2 tok/s（+8.8%） |
+| 5,631 token 预填充 | 720.8 tok/s | 759.5 tok/s（+5.4%） |
+| 整卡空闲显存 | 105.1 MB | 205.0 MB |
+
+新版将检查点转存到主机锁页内存，增加主机内存占用。将 `CKPT_VRAM` 设为 1 可在每个槽位保留一份显存快照。q8_0 KV 跳过未使用的 scores 缓冲，Host-KV 的 `KV_SLOTS` 下限降至 1024。显存紧张时可将 `PCHUNK` 调回 512。
+
+保留模型和原有 `ruby-qwen4.conf`，更新源码和 **v1.1.1 的 g9-server**，按第四节校验附件并设置执行权限。旧配置中的分块值会覆盖默认值。使用 256K 内存 KV 时，先备份配置，再运行 `./scripts/ruby-qwen4-launcher.sh 256k` 写入新预设，或手动修改上述五项。运行 `./scripts/ruby-qwen4-launcher.sh check` 通过后再执行 `./scripts/ruby-qwen4-launcher.sh restart`。
+
+新版 g9-server 的 SHA256 为 `8f90b9c220292c4bcd335c50cb5ab79ae8203f7d846979d10e480e0eca1ed1dc`。
+
 ## v1.1.0 (2026-12-16)
 
 - **新输入预填充**　五档预设分别采用 256、128、512、512、256 的 `PCHUNK`，增加 `GEMM_V3=0`、`MMQ_NC=8`。256K Host-KV 的 pp4096 从 533.5 提升到 710.2 tok/s，显存用量从 16.26 增至 16.56 GB。
