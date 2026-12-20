@@ -1,0 +1,62 @@
+name: Publish v1.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v1.2.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'gunmumugun/mi50-16g-qwen4-ruby' && github.event.before == '614b9130d1a99c21d2f55fa8c4ce23b7f1564aa2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve the verified binary delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/gunmumugun/mi50-16g-qwen4-ruby/git/blobs/728453a6f75c83149a45de3ee7704d1964ee2158" --jq .content | base64 -d > update.zst
+          echo '5d77d1486f0b04d22653f30707ffddd229a4f64b9d88f2d62f10e16210081231  update.zst' | sha256sum -c -
+      - name: Reconstruct and verify the full g9-server asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.1.1/g9-server" -o base
+          echo '8f90b9c220292c4bcd335c50cb5ab79ae8203f7d846979d10e480e0eca1ed1dc  base' | sha256sum -c -
+          zstd -d --long=28 --patch-from=base update.zst -o g9-server
+          echo '3ba881a6109892f87f8188dc9424423d213bc2422a47f7b2e721115923e00dde  g9-server' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > notes.md <<'NOTES'
+          ## 推荐 / Recommended
+
+          换用 **Qwen4-35B-A3B Uncensored IQ3_XXS**，配合独立 IQ4_NL PLE 和 Ruby 定向量化。Radeon Pro VII 16GB 单卡，256K Host-KV、PCHUNK=512、MTP=2、GAP=4。
+
+          | 任务 | Prefill | Decode |
+          | --- | ---: | ---: |
+          | pp1024，实际 1,105 token | **1003.78 tok/s** | — |
+          | 5,631 token 单词循环 | **1008.48 tok/s** | — |
+          | 205,048 token 日志 | 511.11 tok/s | 108.71 tok/s |
+
+          前两项各测两次取平均，日志测一次。单词循环较 v1.1.1 的 759.5 tok/s 提升 32.8%。模型和参数同时改变，长输入速度随长度下降。[完整对照表及测试环境](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.2.0/benchmarks/README-performance.md)
+
+          ## 模型如何适配 Ruby
+
+          - 保留 IQ3_XXS 主干专家与 Q8_0 词嵌入、K/V 和 PLE 投影。将 22 个索引张量转为 Q8_0，86 个 BF16 和 281 个 Q8_0 张量转为 Q6_K。
+          - 将第 40 层内置 MTP 的三个专家张量从 Q4_0 改为 Q4_K。共调整 911 个张量中的 392 个，主文件缩小约 727 MB。重新量化有损，未系统评估精度。
+          - 主机侧预热独立查找表，缩小 QSA 环形缓冲，并加载 IQ3_XXS 专家矩阵调优表。
+
+          ## 安装和旧版兼容
+
+          下载 Source code、完整的 g9-server 和 SHA256SUMS。[安装说明与转换步骤](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.2.0/README.md) 中的 `./scripts/prepare-ruby-model.sh` 会单独下载并校验权重，在本地转换。
+
+          **GSQ-RCO 继续保留。** 可继续使用原分片和配置，勿覆盖旧配置或混用两套模型。[GSQ-RCO 下载和切换](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.2.0/docs/GSQ-RCO.md) · [v1.1.1 原版](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.1.1)
+          NOTES
+      - name: Publish verified assets on the source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.2.0 g9-server SHA256SUMS \
+            --repo "gunmumugun/mi50-16g-qwen4-ruby" --target c8a3f1d3f0acee134c835d3791fe24afc76c5f7e \
+            --title 'v1.2.0 · 推荐 / Recommended ｜ 换用 Qwen4 Uncensored IQ3_XXS，Ruby 定向量化后 Prefill 达 1000 tok/s' --notes-file notes.md --latest
