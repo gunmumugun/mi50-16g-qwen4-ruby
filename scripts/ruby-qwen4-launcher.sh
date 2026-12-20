@@ -5,7 +5,7 @@
 # 特性：
 #   - 复用下方 IMAGE 指定的镜像
 #   - 挂载 16GB 解封定制版 bin/g9-server + 容器内置离线 WebUI (同端口聊天+API)
-#   - 默认 256K 内存 KV（PCHUNK=768，检查点使用主机锁页内存）
+#   - 默认 256K 内存 KV（推荐版 PCHUNK=512，GSQ-RCO PCHUNK=768）
 #
 # 用法：
 #   ./scripts/ruby-qwen4-launcher.sh                          # 交互式菜单
@@ -29,6 +29,7 @@ IMAGE="${IMAGE:-ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701
 CUSTOM_BIN="${CUSTOM_BIN:-$REPO_DIR/bin/g9-server}"
 WEBUI_DIR="${WEBUI_DIR:-$REPO_DIR/webui}"
 
+MODEL_OVERRIDE="${MODEL:-}"
 MODEL_DIR="${MODEL_DIR:-$REPO_DIR/models}"
 MODEL="${MODEL:-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf}"
 
@@ -58,9 +59,16 @@ API_KEY=""
 EXTRA_ENV=""
 EXTRA_ARGS=""
 
+PLE_FILE=""
+TUNE_FILE=""
 if [[ -f "$CONF" ]]; then
     # shellcheck disable=SC1090
     . "$CONF"
+elif [[ -n "${RUBY_QWEN4_CONF:-}" ]]; then
+    echo "指定的配置不存在：$CONF" >&2
+    exit 1
+elif [[ -z "${MODEL_OVERRIDE:-}" ]]; then
+    . "$REPO_DIR/ruby-qwen4.conf.example" || exit 1
 fi
 
 MODEL_DIR="${MODEL_DIR:-$REPO_DIR/models}"
@@ -135,6 +143,8 @@ save_conf() {
 # ruby-qwen4-launcher 配置 ($(date '+%F %T'))
 MODEL_DIR="$MODEL_DIR"
 MODEL="$MODEL"
+PLE_FILE="$PLE_FILE"
+TUNE_FILE="$TUNE_FILE"
 HOST="$HOST"
 PORT="$PORT"
 CTX="$CTX"
@@ -172,6 +182,15 @@ apply_preset() {
         512k|524288) CTX="524288"; KV="q8_0"; KV_HOST="1"; KV_SLOTS="4096"; PCHUNK="256"; CKPT_VRAM="0"; ATTN_NCH="65"; QSA_QG="64"; FIT_SPARE_MB="128"; FIT_EXTRA_MB="128" ;;
         *) echo "未知预设：$1（可选：64k | 80k | 128k | 256k | 512k）" >&2; return 1 ;;
     esac
+    if [[ -n "$PLE_FILE" ]]; then
+        KV_SLOTS=1024; CKPT_VRAM=0; ATTN_NCH=32; QSA_QG=16
+        FIT_SPARE_MB=64; FIT_EXTRA_MB=64
+        case "$CTX" in
+            131072|262144) PCHUNK=512 ;;
+            65536) echo "提示：64K 纯显存模式余量极小，可换 128K Host-KV。" >&2 ;;
+            *) echo "提示：推荐模型未验证此档位，请留意显存和内存。" >&2 ;;
+        esac
+    fi
     save_conf
     echo "✔ 已切换预设：$1 (CTX=$CTX, KV=$KV, KV_HOST=$KV_HOST, PCHUNK=$PCHUNK, V3=$GEMM_V3, NC=$MMQ_NC, SYS_CKPT=$SYS_CHECKPOINT, MTP=$MTP, GAP=$MTP_GAP)"
 }
@@ -233,6 +252,8 @@ build_cmd() {
         -e "G9_FIT_EXTRA_MB=${FIT_EXTRA_MB}"
     )
     [[ "$KV_HOST" == "1" ]] && DOCKER_CMD+=( -e "G9_KV_HOST=1" -e "G9_KV_SLOTS=${KV_SLOTS}" )
+    [[ -z "$PLE_FILE" ]] || DOCKER_CMD+=( -e "G9_PLE=/models/$PLE_FILE" )
+    [[ -z "$TUNE_FILE" ]] || DOCKER_CMD+=( -v "$TUNE_FILE:/tmp/ruby.tune:ro" -e "G9_TUNE=/tmp/ruby.tune" )
     [[ -n "$EXTRA_ARGS" ]]  && DOCKER_CMD+=( -e "ARGS=${EXTRA_ARGS}" )
     [[ -n "$API_KEY" ]]     && DOCKER_CMD+=( -e "API_KEY=${API_KEY}" )
     if [[ -n "$EXTRA_ENV" ]]; then
@@ -268,7 +289,7 @@ readable_file() {
 preflight() {
     local rc=0 i n base part asset
     if ! command -v docker >/dev/null 2>&1; then
-        echo "✖ 未安装 Docker（安装方法见 README 第四节 Step 1）" >&2; return 1
+        echo "✖ 未安装 Docker（安装方法见 README 安装说明）" >&2; return 1
     fi
     if ! docker info >/dev/null 2>&1; then
         echo "✖ 当前用户无法访问 Docker 守护进程（是否已执行 usermod -aG docker 并重新登录？）" >&2; return 1
@@ -299,6 +320,25 @@ preflight() {
         return 1
     fi
     check_in_model_dir "${MODEL_DIR}/${MODEL}" || rc=1
+    if [[ "$MODEL" == *-no-ple.gguf && -z "$PLE_FILE" ]]; then
+        echo "独立 PLE 模型需要配置 PLE_FILE。" >&2; rc=1
+    fi
+    if [[ "$MODEL" == *-00001-of-* && -n "$PLE_FILE" ]]; then
+        echo "请使用 GSQ-RCO 配置，勿混用独立 PLE 和分片。" >&2; rc=1
+    fi
+    if [[ -n "$PLE_FILE" ]]; then
+        if [[ "$PLE_FILE" == */* || "$PLE_FILE" == "$MODEL" ]] || ! readable_file "$MODEL_DIR/$PLE_FILE"; then
+            echo "请检查 MODEL_DIR 下的独立 PLE 文件名：$PLE_FILE" >&2; rc=1
+        else
+            check_in_model_dir "$MODEL_DIR/$PLE_FILE" || rc=1
+        fi
+    fi
+    if [[ -n "$TUNE_FILE" ]] && { [[ "$TUNE_FILE" != /* ]] || ! readable_file "$TUNE_FILE"; }; then
+        echo "调优表需要可读的绝对路径：$TUNE_FILE" >&2; rc=1
+    fi
+    if [[ "$MODEL" == Qwen4-35B-A3B-uncensored-IQ3_XXS-no-ple.gguf ]]; then
+        echo "请先按 README 转换原始权重。" >&2; rc=1
+    fi
     # 分片模型（Qwen4 的第 2 片是 Engram / n-gram 表）必须全部存在于同目录
     if [[ "$MODEL" =~ ^(.*)-00001-of-([0-9]{5})\.gguf$ ]]; then
         base="${BASH_REMATCH[1]}"; n=$((10#${BASH_REMATCH[2]}))
@@ -306,7 +346,7 @@ preflight() {
             part="$(printf '%s-%05d-of-%05d.gguf' "$base" "$i" "$n")"
             if ! readable_file "${MODEL_DIR}/${part}"; then
                 echo "✖ 分片缺失、为空或不可读：${MODEL_DIR}/${part}" >&2
-                echo "  Qwen4 的第 2 片为 Engram（ngram）表，请下载后在模型目录内建立相对软链接（README 第三节第 3 步）。" >&2
+                echo "  Qwen4 的第 2 片为 Engram（ngram）表，请下载后在模型目录内建立相对软链接（docs/GSQ-RCO.md）。" >&2
                 rc=1
             else
                 check_in_model_dir "${MODEL_DIR}/${part}" || rc=1
@@ -325,13 +365,25 @@ PREWARM_LOG_FILE="$PREWARM_DIR/prewarm.log"
 
 resolve_ngram_path() {
     local part
+    if [[ -n "$PLE_FILE" ]]; then
+        [[ "$PLE_FILE" != */* ]] || return 1
+        part="$MODEL_DIR/$PLE_FILE"
+        [[ -f "$part" && -r "$part" && -s "$part" ]] || return 1
+        check_in_model_dir "$part" || return 1
+        readlink -f -- "$part"
+        return 0
+    fi
     [[ "$MODEL" =~ ^(.*)-00001-of-00002\.gguf$ ]] || return 1
     part="$MODEL_DIR/${BASH_REMATCH[1]}-00002-of-00002.gguf"
     [[ -f "$part" && -r "$part" && -s "$part" ]] || return 1
     readlink -f -- "$part"
 }
 
+PREWARM_UNIT="${CONTAINER_NAME}-engram.service"
 stop_prewarm() {
+    if command -v systemctl >/dev/null && systemctl --user is-active --quiet "$PREWARM_UNIT" 2>/dev/null; then
+        systemctl --user stop "$PREWARM_UNIT" 2>/dev/null || true
+    fi
     local pid
     if [[ -f "$PREWARM_PID_FILE" ]]; then
         read -r pid < "$PREWARM_PID_FILE" || pid=""
@@ -347,7 +399,7 @@ prewarm_ngram() {
     local force="${1:-0}" ng
     [[ "$force" == "1" || "$PREWARM_NGRAM" == "1" ]] || return 0
     if ! ng="$(resolve_ngram_path)" || ! command -v python3 >/dev/null 2>&1; then
-        echo "跳过预热，请检查 Python 3 和模型的第 2 分片。" >&2
+        echo "跳过预热，请检查 Python 3 和独立 PLE 或第 2 分片。" >&2
         [[ "$force" != "1" ]]
         return
     fi
@@ -356,7 +408,8 @@ prewarm_ngram() {
     local -a prio=()
     command -v ionice >/dev/null 2>&1 && prio+=( ionice -c 3 )
     command -v nice >/dev/null 2>&1 && prio+=( nice -n 19 )
-    nohup "${prio[@]}" python3 -u - --ruby-engram "$ng" >"$PREWARM_LOG_FILE" 2>&1 <<'PY' &
+    local worker
+    worker="$(cat <<'PY'
 #!/usr/bin/env python3
 """Linux 上按缺页数预热一个可读的本地 Engram 文件。用法见 --help。"""
 import argparse
@@ -400,6 +453,7 @@ def warm(path, reserve, free_floor, dry_run):
             budget = max(0, min(size, avail-reserve) - before)
             print(f'预热前 {before/1e9:.2f}/{size/1e9:.2f} GB，计划最多触及 {budget/1e9:.2f} GB 缺页',flush=True)
             if dry_run or budget < PAGE:
+                print('无需继续预热或可用预算不足。')
                 return
             count = 0
             for off in range(0,size,CHUNK):
@@ -423,6 +477,12 @@ def warm(path, reserve, free_floor, dry_run):
             after = min(size, pages(addr,size).count(1)*PAGE)
             print(f'触及 {count*PAGE/1e9:.2f} GB 缺页，预热后 {after/1e9:.2f}/{size/1e9:.2f} GB ({100*after/size:.1f}%)，耗时 {time.monotonic()-t0:.1f}s')
 
+            # 限制为一次小规模补读，避免内存紧张时反复驱逐其他缓存。
+            missing = size - after
+            available, free = memory()
+            return (PAGE <= missing <= 512*MiB and
+                    available >= reserve + size and free >= free_floor + missing + CHUNK)
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ruby-engram', action='store_true', help=argparse.SUPPRESS)
@@ -433,8 +493,23 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if not (args.reserve_gib>=args.free_gib>=0):
         parser.error('要求 reserve-gib >= free-gib >= 0')
-    warm(args.file, int(args.reserve_gib*GiB), int(args.free_gib*GiB), args.dry_run)
+    params = (args.file, int(args.reserve_gib*GiB), int(args.free_gib*GiB), args.dry_run)
+    if warm(*params):
+        time.sleep(1)
+        print('复查并补预热一次。')
+        warm(*params)
+    print('预热任务完成。')
 PY
+)"
+    local -a job=( "${prio[@]}" python3 -u -c "$worker" --ruby-engram "$ng" )
+    if command -v systemd-run >/dev/null &&
+       systemd-run --user --quiet --collect --expand-environment=no --unit="$PREWARM_UNIT" \
+         -p "StandardOutput=truncate:$PREWARM_LOG_FILE" -p StandardError=inherit \
+         -- "${job[@]}"; then
+        echo "  Engram 后台预热已启动，日志位于 $PREWARM_LOG_FILE"
+        return 0
+    fi
+    nohup "${job[@]}" </dev/null >"$PREWARM_LOG_FILE" 2>&1 &
     echo $! > "$PREWARM_PID_FILE"
     echo "  Engram 后台预热已启动，日志位于 $PREWARM_LOG_FILE"
 }
@@ -537,6 +612,17 @@ open_monitor() {
     fi
 }
 
+select_file() {
+    local f="$1" bn="${1##*/}"
+    if [[ "$bn" == ple-* || "$bn" == *-ngram-* || "$bn" == *-00002-of-* ]] ||
+       [[ -n "$PLE_FILE" && "$bn" != *-ruby-no-ple.gguf ]] ||
+       [[ -z "$PLE_FILE" && "$bn" == *-no-ple.gguf ]]; then
+        echo "请使用对应的配置文件切换模型系列，详见 README。" >&2
+        return 1
+    fi
+    MODEL_DIR="$(dirname "$f")"; MODEL="$bn"; save_conf
+}
+
 select_model_menu() {
     local -a dirs=( "$MODEL_DIR" "$REPO_DIR/models" "$HOME/models" )
     local -a files=()
@@ -550,6 +636,7 @@ select_model_menu() {
             bn="${f##*/}"
             [[ "$bn" =~ -([0-9]{5})-of-[0-9]{5}\.gguf$ ]] && [[ "${BASH_REMATCH[1]}" != "00001" ]] && continue
             [[ "$bn" =~ -ngram-.*\.gguf$ ]] && continue
+            [[ "$bn" == ple-* || "$bn" == *-IQ3_XXS-no-ple.gguf ]] && continue
             files+=( "$f" )
         done < <(find "$d" -maxdepth 2 -type f -iname "*.gguf" 2>/dev/null | sort)
     done
@@ -564,14 +651,14 @@ select_model_menu() {
     if [[ "$choice" == "m" || "$choice" == "M" ]]; then
         f="$(ask "输入 GGUF 完整路径" "${MODEL_DIR}/${MODEL}")"
         if [[ -f "$f" ]]; then
-            MODEL_DIR="$(dirname "$f")"; MODEL="$(basename "$f")"; save_conf
+            select_file "$f" || return 1
             echo "✔ 已选择：$MODEL_DIR/$MODEL"
         else
             echo "✖ 文件不存在：$f"
         fi
     elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#files[@]} )); then
         f="${files[$((choice - 1))]}"
-        MODEL_DIR="$(dirname "$f")"; MODEL="$(basename "$f")"; save_conf
+        select_file "$f" || return 1
         echo "✔ 已选择：$MODEL_DIR/$MODEL"
     else
         echo "⚠ 无效选择"
@@ -582,11 +669,19 @@ preset_menu() {
     local p
     echo
     echo "════════════ 上下文预设 ════════════"
+    if [[ -n "$PLE_FILE" ]]; then
+        echo " 1) 64K 显存 KV，PCHUNK=256，显存余量极小"
+        echo " 2) 80K 显存 KV，未验证"
+        echo " 3) 128K Host-KV，PCHUNK=512"
+        echo " 4) 256K Host-KV，PCHUNK=512，推荐"
+        echo " 5) 512K Host-KV，未验证"
+    else
     echo " 1)  64K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=256, 显存 ~16.87/17.16 GB)"
     echo " 2)  80K  纯显存 KV (KV=q8_0, KV_HOST=0, PCHUNK=128, 显存极限 ~17.0/17.16 GB)"
     echo " 3) 128K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=768, 内存KV 1.9 GB)"
     echo " 4) 256K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=768, 内存KV 3.9 GB) ← 推荐默认"
     echo " 5) 512K  内存 KV   (KV=q8_0, KV_HOST=1, PCHUNK=256, 显存 ~16.53 GB / 内存KV 7.8 GB)"
+    fi
     echo " 6) 自定义 CTX 数值"
     echo " 0) 返回"
     printf "请选择: "
@@ -610,7 +705,7 @@ mtp_menu() {
     echo "当前：MTP=$MTP（0=关闭, 2/3 推荐），G9_MTP_GAP=$MTP_GAP（0=关闭差值阈值，4=自适应）"
     echo " 1) 设置 MTP 深度 ($MTP)"
     echo " 2) 设置 G9_MTP_GAP ($MTP_GAP)"
-    echo " 3) 推荐组合：MTP=2, GAP=0（2026-12-14 实测各深度普遍快于 MTP=3, GAP=4）"
+    echo " 3) 推荐组合：MTP=2，独立 PLE 用 GAP=4，GSQ-RCO 用 GAP=0"
     echo " 4) 关闭 MTP (MTP=0)"
     echo " 0) 返回"
     printf "请选择: "
@@ -618,7 +713,7 @@ mtp_menu() {
     case "$p" in
         1) MTP="$(ask_num "MTP 深度 (0..4)" "$MTP")" ;;
         2) MTP_GAP="$(ask_num "G9_MTP_GAP (0=关闭差值阈值, 4=按差值限制)" "$MTP_GAP")" ;;
-        3) MTP="2"; MTP_GAP="0" ;;
+        3) MTP="2"; MTP_GAP="0"; [[ -z "$PLE_FILE" ]] || MTP_GAP="4" ;;
         4) MTP="0"; MTP_GAP="0" ;;
         0) return ;;
         *) echo "⚠ 无效选择"; return ;;
@@ -733,7 +828,7 @@ main_menu() {
             4)  edit_params_menu;     pause_screen ;;
             5)  select_model_menu;    pause_screen ;;
             6)  start_server || true; pause_screen ;;
-            7)  stop_server; start_server || true; pause_screen ;;
+            7)  start_server || true; pause_screen ;;
             8)  stop_server;          pause_screen ;;
             9)  echo "按 Ctrl+C 返回菜单..."; docker logs -f --tail 80 "$CONTAINER_NAME" || true; pause_screen ;;
             10) show_status;          pause_screen ;;
@@ -753,7 +848,7 @@ else
     case "$1" in
         start)   start_server ;;
         stop)    stop_server ;;
-        restart) stop_server; start_server ;;
+        restart) start_server ;;
         status)  show_status ;;
         logs)    docker logs -f --tail 80 "$CONTAINER_NAME" ;;
         cmd)     build_cmd; printf "%q " "${DOCKER_CMD[@]}"; echo ;;
@@ -761,7 +856,7 @@ else
         prewarm) prewarm_ngram 1 ;;
         64k|80k|128k|256k|512k)
             apply_preset "$1" || exit 1
-            if [[ "${2:-}" == "restart" || "${2:-}" == "start" ]]; then stop_server; start_server; fi
+            if [[ "${2:-}" == "restart" || "${2:-}" == "start" ]]; then start_server; fi
             ;;
         effort|think)
             if [[ -z "${2:-}" ]]; then
@@ -769,7 +864,7 @@ else
                 exit 1
             fi
             apply_effort "$2" || exit 1
-            if [[ "${3:-}" == "restart" ]]; then stop_server; start_server; fi
+            if [[ "${3:-}" == "restart" ]]; then start_server; fi
             ;;
         *)
             echo "用法: $0 [start|stop|restart|status|logs|cmd|check|prewarm|64k|80k|128k|256k|512k|effort <档位>]"

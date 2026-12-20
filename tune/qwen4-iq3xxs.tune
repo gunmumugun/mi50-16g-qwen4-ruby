@@ -1,0 +1,3 @@
+# g9-lab decode tune table for Qwen4-35B-A3B-uncensored-IQ3_XXS-ruby-no-ple (MI50 / Radeon Pro VII 16GB, gfx906)
+# Overrides Inkling-era nsb < 9 -> S=3 heuristic (src/kernels/mv.hip:942) for Qwen4 IQ3_XXS MoE gate/up (nsb=8).
+ids_s iq3_xxs/512x2048 8

@@ -1,7 +1,11 @@
 Third-party notice
 
-patches/fit-16gb.patch modifies src/core/fit.cpp of G0ldd1/ruby-gfx906
-(https://github.com/G0ldd1/ruby-gfx906, MIT License). The g9-server binary
-published in GitHub Releases is built from that project plus this patch and
-remains subject to the upstream license; models are subject to their own
-licenses (Qwen / ISTA-DASLab / SC117 / Unsloth).
+The g9-server release binary uses G0ldd1/ruby-gfx906 (MIT License)
+https://github.com/G0ldd1/ruby-gfx906 with fit-16gb.patch,
+vram-reclaim.patch and weight-cache-drop.patch. The converter links
+ggml from the llama.cpp source bundled with the upstream image.
+Upstream licenses apply to these components.
+
+Model weights are distributed separately by their respective providers.
+See the model cards and licenses for Qwen, benthecarman, ISTA-DASLab,
+SC117 and Unsloth before using or redistributing their models.

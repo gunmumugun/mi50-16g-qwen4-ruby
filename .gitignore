@@ -13,3 +13,7 @@ tmp/
 *.bin
 __pycache__/
 *.pyc
+
+bin/ruby-convert
+bin/SHA256SUMS
+ruby-qwen4.*.conf

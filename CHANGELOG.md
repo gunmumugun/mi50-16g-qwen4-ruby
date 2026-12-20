@@ -1,5 +1,12 @@
 # 更新记录
 
+## v1.2.0 (2026-12-21) · 推荐 / Recommended
+
+- 新装默认使用 Qwen4 Uncensored IQ3_XXS 和独立 IQ4_NL PLE。新增固定输入校验、转换工具和解码调优表。
+- 256K Host-KV 下 pp1024 平均 1003.78 tok/s，5,631 token 单词测试平均 1008.48 tok/s。[性能表及限制](benchmarks/README-performance.md)
+- 保留 [GSQ-RCO 配置和旧版手册](docs/GSQ-RCO.md)，支持 RUBY_QWEN4_CONF 切换配置。升级时请勿覆盖原配置。
+- QSA 环形缓冲下限调至 1040，显存预估同步更新。独立 PLE 和旧分片均支持预热，增加文件预检。推荐档采用 PCHUNK=512、MTP=2、GAP=4。
+
 ## v1.1.1 (2026-12-16)
 
 128K 和 256K 内存 KV 预设采用 `PCHUNK=768`、`CKPT_VRAM=0`、`ATTN_NCH=65`、`QSA_QG=64`、`KV_SLOTS=4096`。64K、80K、512K 的分块大小保持不变。
