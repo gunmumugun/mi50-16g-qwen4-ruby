@@ -1,13 +1,22 @@
 # MI50 16GB · 换用 Qwen4 Uncensored IQ3_XXS，Ruby 定向量化后 Prefill 达 1000 tok/s
 
-**[v1.2.0 推荐 / Recommended](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.2.0)**　单卡 gfx906，默认 256K Host-KV，带离线 WebUI、监控和 OpenAI 兼容接口。
+**[v1.3.0 推荐 / Recommended](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.3.0)**　单卡 gfx906，默认 256K Host-KV，带离线 WebUI、监控和 OpenAI 兼容接口。
 
 | 模型方案 | 需要的文件 | 部署入口 |
 | --- | --- | --- |
 | **Qwen4-35B-A3B Uncensored · 推荐 / Recommended** | 本地转换的 IQ3_XXS 主模型 + 独立 IQ4_NL PLE 查找表 | [快速安装](#快速安装) · [配置](ruby-qwen4.conf.example) |
 | **GSQ-RCO · 保留支持** | 原两分片方案，沿用 Q8_0 Engram 和原 MTP 配置 | [下载与切换说明](docs/GSQ-RCO.md) · [独立配置](ruby-qwen4.gsq-rco.conf.example) · [v1.1.1](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.1.1) |
 
-## 实测速度
+## Ruby 2.2.0 与图片输入
+
+**[开启视觉](docs/VISION.md) · [排查首段延迟和 Prefill 波动](docs/PERFORMANCE.md) · [本版验证](benchmarks/v1.3.0.md)**
+
+- 引擎更新到 [Ruby v2.2.0](https://github.com/G0ldd1/ruby-gfx906/releases/tag/v2.2.0)，包含 [#48 工具调用回放修复](https://github.com/G0ldd1/ruby-gfx906/issues/48)。另外应用 [#54 社区补丁](https://github.com/G0ldd1/ruby-gfx906/issues/54)，对齐纯文本与图文路径的分词，减少插图及下一轮重读。
+- **默认纯文本**。推荐模型可额外运行 `./scripts/prepare-vision.sh`，在配置中设置 `MMPROJ="mmproj-BF16.gguf"` 并重启。内置网页支持上传图片，API 支持 image_url。图片编码走 CPU。
+- 网页回传已有思考内容，监控分开显示流式首段和预填充耗时。用 `./scripts/ruby-qwen4-launcher.sh diagnose` 核对运行参数、程序哈希和 PLE 缓存。
+- 从 [v1.2.0](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/tag/v1.2.0) 升级可沿用已转换的主模型、PLE 和配置，更新启动器、WebUI 和完整二进制。镜像仍锁定原运行环境，服务程序由新版源码单独编译。
+
+## v1.2.0 推荐模型的历史实测速度
 
 单张 Radeon Pro VII 16GB（gfx906），Xeon E5-2698B v3，32 GB DDR4，Ubuntu 24.04.4。以下为 256K Host-KV、MTP=2、GAP=4 的新输入测试，速度单位为 tok/s。256K 是上下文容量。
 
@@ -38,29 +47,29 @@
 | 主干 0–39 层部分注意力投影、SSM 输出、HC 注意力、共享专家和 output.weight | 281 | Q8_0 → Q6_K | 减少稠密矩阵的存储和读取量 |
 | 第 40 层内置 MTP 的 gate、up、down 专家 | 3 | Q4_0 → Q4_K | 匹配 Ruby 的 Q4_K 专家计算路径，字节数不变 |
 
-主干路由专家仍用 IQ3_XXS，词嵌入、注意力 K/V 和 PLE 键值投影保留 Q8_0。主文件从 16,103,494,304 缩至 15,376,296,864 字节，节省约 **727 MB** 磁盘空间。重新量化有损，本次只测速度，未做系统精度评测。
+主干路由专家仍用 IQ3_XXS，词嵌入、注意力 K/V 和 PLE 键值投影保留 Q8_0。主文件从 16,103,494,304 缩至 15,376,296,864 字节，节省约 **727 MB** 磁盘空间。重新量化有损，模型对照只测速度，未做系统精度评测。
 
 **运行时配套调整**　128K 和 256K 采用 q8_0 Host-KV、PCHUNK=512、KV_SLOTS=1024、CKPT_VRAM=0、ATTN_NCH=32、QSA_QG=16。将 QSA 环形缓冲下限从 2048 调至 1040，并同步显存预估。加载后释放已拷入显存的权重页，后台预热独立 PLE。解码使用[实测调优表](tune/qwen4-iq3xxs.tune)，将 IQ3_XXS 512×2048 专家矩阵的 S 设为 8，MTP 词表设为 131072，深度阈值为 0.70/0.60。
 
 ## 快速安装
 
-准备 Linux x86-64、可用的 amdgpu 驱动、/dev/kfd 和 /dev/dri 访问权限、Docker、Git、Bash、curl、Python 3、coreutils 和 util-linux。建议 32 GB 内存、SSD。两份输入加转换产物约 43 GB，建议模型目录至少留 50 GB，Docker 镜像和编译另留空间。请先确认接受上游模型许可。Release 提供完整服务程序，模型单独下载。
+准备 Linux x86-64、可用的 amdgpu 驱动、/dev/kfd 和 /dev/dri 访问权限、Docker、Git、Bash、curl、Python 3、coreutils 和 util-linux。建议 32 GB 内存、SSD。两份输入加转换产物约 43 GB，建议模型目录至少留 50 GB，Docker 镜像和编译另留空间。本版附件面向实测的 AVX2 主机，CPU 指令集不同可在目标机重新编译。请先确认接受上游模型许可。Release 提供完整服务程序，模型单独下载。
 
 在新目录安装，以下命令按顺序执行，校验失败请停止。
 
 ```bash
-git clone --branch v1.2.0 https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git ruby-120
-cd ruby-120
+git clone --branch v1.3.0 https://github.com/gunmumugun/mi50-16g-qwen4-ruby.git ruby-130
+cd ruby-130
 chmod +x scripts/*.sh tools/*.sh webui/entrypoint.sh webui/proxy.py
 docker pull ghcr.io/g0ldd1/ruby-gfx906@sha256:ac0454c9943185e5dc241c3e108701298e715657cad98b790fab84ac00f6b993
 mkdir -p bin
-url=https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.2.0
+url=https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.3.0
 curl -fL --retry 3 "$url/g9-server" -o bin/g9-server
 curl -fL --retry 3 "$url/SHA256SUMS" -o bin/SHA256SUMS
 (cd bin && sha256sum -c SHA256SUMS && chmod +x g9-server)
 ```
 
-也可下载 Release 的 Source code 解压并进入根目录，从 chmod 开始执行。自行编译服务可用 [build-g9-server.sh](scripts/build-g9-server.sh) 替代附件下载。
+也可下载 Release 的 Source code 解压并进入根目录，从 chmod 开始执行。自行编译服务可用 [build-g9-server.sh](scripts/build-g9-server.sh) 替代附件下载。该脚本会下载并校验 Ruby v2.2.0 源码，再在锁定镜像中应用五个补丁。
 
 ```bash
 ./scripts/prepare-ruby-model.sh

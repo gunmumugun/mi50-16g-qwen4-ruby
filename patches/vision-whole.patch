@@ -1,0 +1,93 @@
+diff --git a/src/text/vision.cpp b/src/text/vision.cpp
+index de076e6..a112285 100644
+--- a/src/text/vision.cpp
++++ b/src/text/vision.cpp
+@@ -1,6 +1,9 @@
+ #include "vision.h"
+ #include "text.h"
+ #include "chat.h"
++#include "common.h"
++#include "llama.h"
++#include <cstdlib>
+ #include "mtmd.h"
+ #include "mtmd-helper.h"
+ #include "hash/hash.h"
+@@ -24,6 +27,7 @@ Vision::Vision(const std::string & mmproj, llama_model * model, int n_threads) {
+     mp.print_timings = false;
+     mp.warmup = false;
+     ctx_ = mtmd_init_from_file(mmproj.c_str(), model, mp);
++    vocab_ = llama_model_get_vocab(model);
+     if (!ctx_) throw std::runtime_error("Vision: could not load " + mmproj);
+     if (!mtmd_support_vision(ctx_)) throw std::runtime_error("Vision: " + mmproj + " has no vision encoder");
+     video_ = video_supported(ctx_);
+@@ -91,19 +95,39 @@ mtmd_input_chunks * Vision::chunks(const common_chat_params & p, const std::vect
+         left -= vi.est_tokens;
+         videos.push_back(vi);
+     }
+-    // parts: each prompt part split at the marker; template text parses special tokens, user content does not
++    // parts: each prompt part split at the marker; template text parses special tokens, user content does not.
++    // G9_VISION_WHOLE (default on): text between two images is tokenized as ONE run, exactly as
++    // Text::prompt_tokens does for text prompts (2.2.0). Before, every part was tokenized on its own here, so a BPE merge
++    // across a part's edge never happened (" to" + "high" instead of " to" + " high" at token 9 of the Qwen4 template):
++    // a prompt with an image never shared a prefix with the same chat's text prompts, and both the image request and
++    // the request after it read the whole conversation again. User content holding special-token text stays apart.
++    static const bool whole = !getenv("G9_VISION_WHOLE") || atoi(getenv("G9_VISION_WHOLE")) != 0;
+     const std::string mk = marker();
+     std::vector<std::string> texts;
+     std::vector<std::pair<int, bool>> plan;   // (text index or -1 - bitmap index, parse_special)
+     size_t nb = 0;
++    std::string run;   // text since the last image or isolated part, tokenized together with special tokens parsed
++    auto flush = [&]() {
++        if (run.empty()) return;
++        texts.push_back(run); plan.push_back({(int) texts.size() - 1, true});
++        run.clear();
++    };
++    auto add_text = [&](const std::string & t, bool is_input) {
++        if (t.empty()) return;
++        if (!whole || !vocab_) { texts.push_back(t); plan.push_back({(int) texts.size() - 1, !is_input}); return; }
++        if (!is_input) { run += t; return; }
++        if (common_tokenize(vocab_, t, false, false) == common_tokenize(vocab_, t, false, true)) { run += t; return; }
++        flush();
++        texts.push_back(t); plan.push_back({(int) texts.size() - 1, false});
++    };
+     for (auto & part : p.prompt.parts) {
+         size_t a = 0;
+         for (;;) {
+             const size_t m = part.text.find(mk, a);
+-            const std::string t = part.text.substr(a, m == std::string::npos ? std::string::npos : m - a);
+-            if (!t.empty()) { texts.push_back(t); plan.push_back({(int) texts.size() - 1, !part.is_input}); }
++            add_text(part.text.substr(a, m == std::string::npos ? std::string::npos : m - a), part.is_input);
+             if (m == std::string::npos) break;
+             if (nb >= media.size()) throw std::runtime_error("more image markers than images");
++            flush();
+             for (auto & it : items[nb]) {
+                 if (it.first >= 0) plan.push_back({-1 - it.first, false});
+                 else { texts.push_back(it.second); plan.push_back({(int) texts.size() - 1, false}); }
+@@ -112,6 +136,7 @@ mtmd_input_chunks * Vision::chunks(const common_chat_params & p, const std::vect
+             a = m + mk.size();
+         }
+     }
++    flush();
+     if (nb != media.size()) throw std::runtime_error("more images than image markers");
+     std::vector<mtmd_input_text> it(plan.size());
+     std::vector<mtmd_input_part> parts(plan.size());
+diff --git a/src/text/vision.h b/src/text/vision.h
+index 3e1728f..1e4690a 100644
+--- a/src/text/vision.h
++++ b/src/text/vision.h
+@@ -10,6 +10,7 @@
+ struct mtmd_context;
+ struct mtmd_input_chunks;
+ struct llama_model;
++struct llama_vocab;
+ struct common_chat_params;
+ 
+ namespace g9 {
+@@ -60,6 +61,7 @@ private:
+     std::string proj_type;         // the mmproj's projector type (clip.vision.projector_type)
+     int proj_width = -1;           // inkling2v: the encoder's output width (its last projection tensor); -1 unknown or inconsistent
+     mtmd_context * ctx_ = nullptr;
++    const ::llama_vocab * vocab_ = nullptr;   // for chunks(): text runs tokenized as Text::prompt_tokens does
+     const char * encoder_backend_ = "CPU";
+     bool video_ = false;
+     std::list<std::pair<std::string, std::vector<float>>> cache_;   // image id -> its rows, most recent first

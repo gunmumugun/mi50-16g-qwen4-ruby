@@ -211,12 +211,12 @@ class TelemetryCollector:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def start_stream(self) -> int:
+    def start_stream(self, request_start) -> int:
         with self.lock:
             self.req_seq += 1
             rid = self.req_seq
             self.active_streams[rid] = {
-                "start_ts": time.monotonic(),
+                "start_ts": request_start,
                 "first_delta_ts": None,
                 "chunks": 0,
                 "chars": 0,
@@ -228,7 +228,7 @@ class TelemetryCollector:
         with self.lock:
             self.active_streams.pop(rid, None)
 
-    def _record_timings_locked(self, timings: dict, chunks: int, chars: int):
+    def _record_timings_locked(self, timings: dict, chunks: int, chars: int, first_ms=None):
         tps = float(timings.get("predicted_per_second") or 0.0)
         pn = int(timings.get("predicted_n") or 0)
         pt = int(timings.get("prompt_n") or 0)
@@ -255,6 +255,7 @@ class TelemetryCollector:
             "prompt_n": pt,
             "cache_n": cn,
             "prompt_ms": round(pms, 1),
+            "first_ms": first_ms,
             "predicted_ms": round(gms, 1),
             "mtp_acc": round(float(mtp), 3) if mtp is not None else None,
         }
@@ -303,7 +304,9 @@ class TelemetryCollector:
             if isinstance(timings, dict) and (timings.get("predicted_n") or 0) > 0:
                 chunks = st["chunks"] if st else 0
                 chars = st["chars"] if st else 0
-                self._record_timings_locked(timings, chunks, chars)
+                first = st.get("first_delta_ts") if st else None
+                ms = round(1000 * (first - st["start_ts"]), 1) if first is not None else None
+                self._record_timings_locked(timings, chunks, chars, ms)
 
     def observe_nonstream_json(self, raw: bytes):
         try:
@@ -562,6 +565,7 @@ class RubyProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def _proxy(self):
+        request_start = time.monotonic()
         content_length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(content_length) if content_length > 0 else None
         path_only = self.path.split("?", 1)[0]
@@ -637,8 +641,8 @@ class RubyProxyHandler(BaseHTTPRequestHandler):
 
             if use_chunked:
                 if is_chat and is_sse:
-                    rid = TELEMETRY.start_stream()
-                sse_buf = ""
+                    rid = TELEMETRY.start_stream(request_start)
+                sse_buf = b""
                 while True:
                     chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(1024)
                     if not chunk:
@@ -648,12 +652,12 @@ class RubyProxyHandler(BaseHTTPRequestHandler):
                     self.wfile.write(b"\r\n")
                     self.wfile.flush()
                     if rid is not None:
-                        sse_buf += chunk.decode("utf-8", errors="ignore")
-                        while "\n" in sse_buf:
-                            line, sse_buf = sse_buf.split("\n", 1)
-                            TELEMETRY.observe_sse_line(rid, line)
+                        sse_buf += chunk
+                        while b"\n" in sse_buf:
+                            line, sse_buf = sse_buf.split(b"\n", 1)
+                            TELEMETRY.observe_sse_line(rid, line.decode("utf-8", "replace"))
                 if rid is not None and sse_buf.strip():
-                    TELEMETRY.observe_sse_line(rid, sse_buf)
+                    TELEMETRY.observe_sse_line(rid, sse_buf.decode("utf-8", "replace"))
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             else:
@@ -689,7 +693,7 @@ class RubyProxyHandler(BaseHTTPRequestHandler):
             self._serve_file(MONITOR_PATH)
             return
         if path_only == "/ui-config":
-            self._serve_json({"reasoning_effort": get_default_effort()})
+            self._serve_json({"reasoning_effort": get_default_effort(), "vision": bool(os.getenv("MMPROJ"))})
             return
         if path_only == "/api/telemetry":
             self._serve_json(TELEMETRY.snapshot())
@@ -708,7 +712,7 @@ class RubyProxyHandler(BaseHTTPRequestHandler):
             self._serve_file(MONITOR_PATH, head_only=True)
             return
         if path_only == "/ui-config":
-            self._serve_json({"reasoning_effort": get_default_effort()}, head_only=True)
+            self._serve_json({"reasoning_effort": get_default_effort(), "vision": bool(os.getenv("MMPROJ"))}, head_only=True)
             return
         if path_only == "/api/telemetry":
             self._serve_json(TELEMETRY.snapshot(), head_only=True)

@@ -1,5 +1,13 @@
 # 更新记录
 
+## v1.3.0 · Ruby 2.2.0 与可选视觉
+
+- 采用 Ruby v2.2.0 的工具调用回放修复，适配 16 GB 显存、检查点和权重页释放补丁。
+- 单独合入 Nequrim 提交在上游 #54 的 vision-whole.patch，新增[图片输入](docs/VISION.md)、CPU 投影和三轮回归测试。
+- 网页保留历史思考，收到首个增量立即刷新。监控区分实际流式首段与引擎预填充。
+- 调整预热内存判断，新增 diagnose 与[测速说明](docs/PERFORMANCE.md)。纯文本仍为默认，保留 GSQ-RCO 独立配置。
+- [验证结果与范围](benchmarks/v1.3.0.md)
+
 ## v1.2.0 (2026-12-21) · 推荐 / Recommended
 
 - 新装默认使用 Qwen4 Uncensored IQ3_XXS 和独立 IQ4_NL PLE。新增固定输入校验、转换工具和解码调优表。

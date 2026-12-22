@@ -59,6 +59,7 @@ API_KEY=""
 EXTRA_ENV=""
 EXTRA_ARGS=""
 
+MMPROJ=""
 PLE_FILE=""
 TUNE_FILE=""
 if [[ -f "$CONF" ]]; then
@@ -143,6 +144,7 @@ save_conf() {
 # ruby-qwen4-launcher 配置 ($(date '+%F %T'))
 MODEL_DIR="$MODEL_DIR"
 MODEL="$MODEL"
+MMPROJ="$MMPROJ"
 PLE_FILE="$PLE_FILE"
 TUNE_FILE="$TUNE_FILE"
 HOST="$HOST"
@@ -252,6 +254,9 @@ build_cmd() {
         -e "G9_FIT_EXTRA_MB=${FIT_EXTRA_MB}"
     )
     [[ "$KV_HOST" == "1" ]] && DOCKER_CMD+=( -e "G9_KV_HOST=1" -e "G9_KV_SLOTS=${KV_SLOTS}" )
+    if [[ -n "$MMPROJ" ]]; then
+        DOCKER_CMD+=( -v "$MODEL_DIR/$MMPROJ:/tmp/ruby-mmproj.gguf:ro" -e MMPROJ=/tmp/ruby-mmproj.gguf -e G9_VISION_GPU=0 -e G9_VISION_WHOLE=1 )
+    fi
     [[ -z "$PLE_FILE" ]] || DOCKER_CMD+=( -e "G9_PLE=/models/$PLE_FILE" )
     [[ -z "$TUNE_FILE" ]] || DOCKER_CMD+=( -v "$TUNE_FILE:/tmp/ruby.tune:ro" -e "G9_TUNE=/tmp/ruby.tune" )
     [[ -n "$EXTRA_ARGS" ]]  && DOCKER_CMD+=( -e "ARGS=${EXTRA_ARGS}" )
@@ -320,6 +325,13 @@ preflight() {
         return 1
     fi
     check_in_model_dir "${MODEL_DIR}/${MODEL}" || rc=1
+    if [[ -n "$MMPROJ" ]]; then
+        if [[ "$MMPROJ" == */* || "$MMPROJ" != mmproj*.gguf ]] || ! readable_file "$MODEL_DIR/$MMPROJ"; then
+            echo "缺少视觉投影文件，请检查 MODEL_DIR 和 MMPROJ。" >&2; rc=1
+        else
+            check_in_model_dir "$MODEL_DIR/$MMPROJ" || rc=1
+        fi
+    fi
     if [[ "$MODEL" == *-no-ple.gguf && -z "$PLE_FILE" ]]; then
         echo "独立 PLE 模型需要配置 PLE_FILE。" >&2; rc=1
     fi
@@ -397,14 +409,16 @@ stop_prewarm() {
 
 prewarm_ngram() {
     local force="${1:-0}" ng
-    [[ "$force" == "1" || "$PREWARM_NGRAM" == "1" ]] || return 0
+    [[ "$force" == stats || "$force" == "1" || "$PREWARM_NGRAM" == "1" ]] || return 0
     if ! ng="$(resolve_ngram_path)" || ! command -v python3 >/dev/null 2>&1; then
         echo "跳过预热，请检查 Python 3 和独立 PLE 或第 2 分片。" >&2
         [[ "$force" != "1" ]]
         return
     fi
-    mkdir -p -m 700 "$PREWARM_DIR" || return 1
-    stop_prewarm
+    if [[ "$force" != stats ]]; then
+        mkdir -p -m 700 "$PREWARM_DIR" || return 1
+        stop_prewarm
+    fi
     local -a prio=()
     command -v ionice >/dev/null 2>&1 && prio+=( ionice -c 3 )
     command -v nice >/dev/null 2>&1 && prio+=( nice -n 19 )
@@ -451,8 +465,11 @@ def warm(path, reserve, free_floor, dry_run):
             before = min(size, pages(addr,size).count(1)*PAGE)
             avail, free = memory()
             budget = max(0, min(size, avail-reserve) - before)
+            if dry_run:
+                print(f'查找表缓存 {before/1e9:.2f}/{size/1e9:.2f} GB ({100*before/size:.1f}%)')
+                return
             print(f'预热前 {before/1e9:.2f}/{size/1e9:.2f} GB，计划最多触及 {budget/1e9:.2f} GB 缺页',flush=True)
-            if dry_run or budget < PAGE:
+            if budget < PAGE:
                 print('无需继续预热或可用预算不足。')
                 return
             count = 0
@@ -464,7 +481,9 @@ def warm(path, reserve, free_floor, dry_run):
                 if 0 not in vec:
                     continue
                 avail, free = memory()
-                if avail < reserve+CHUNK or free < free_floor+CHUNK:
+                # MemFree excludes reclaimable file cache. Under low free RAM,
+                # only proceed if the entire table plus reserve still fits.
+                if avail < reserve+CHUNK or (free < free_floor+CHUNK and avail < reserve+size+CHUNK):
                     print('达到内存保留阈值，停止预热。')
                     break
                 if (count + vec.count(0))*PAGE <= budget:
@@ -481,7 +500,7 @@ def warm(path, reserve, free_floor, dry_run):
             missing = size - after
             available, free = memory()
             return (PAGE <= missing <= 512*MiB and
-                    available >= reserve + size and free >= free_floor + missing + CHUNK)
+                    available >= reserve + size + CHUNK)
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
@@ -498,10 +517,14 @@ if __name__ == '__main__':
         time.sleep(1)
         print('复查并补预热一次。')
         warm(*params)
-    print('预热任务完成。')
+    if not args.dry_run: print("预热任务完成。")
 PY
 )"
     local -a job=( "${prio[@]}" python3 -u -c "$worker" --ruby-engram "$ng" )
+    if [[ "$force" == stats ]]; then
+        "${job[@]}" --dry-run
+        return
+    fi
     if command -v systemd-run >/dev/null &&
        systemd-run --user --quiet --collect --expand-environment=no --unit="$PREWARM_UNIT" \
          -p "StandardOutput=truncate:$PREWARM_LOG_FILE" -p StandardError=inherit \
@@ -535,7 +558,7 @@ start_server() {
         fi
         if curl -sf --noproxy '*' --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
             echo
-            echo "✔ Ruby 已就绪！"
+            echo "✔ Ruby 接口已就绪。后台预热完成前，首字和吞吐可能波动。可用 diagnose 检查缓存。"
             echo "  WebUI 直达：http://127.0.0.1:${PORT}/"
             echo "  实时监控  ：http://127.0.0.1:${PORT}/monitor"
             echo "  API 接口  ：http://127.0.0.1:${PORT}/v1 (Open WebUI: http://host.docker.internal:${PORT}/v1)"
@@ -853,6 +876,18 @@ else
         logs)    docker logs -f --tail 80 "$CONTAINER_NAME" ;;
         cmd)     build_cmd; printf "%q " "${DOCKER_CMD[@]}"; echo ;;
         check)   preflight && echo "✔ 预检通过，可执行 start" ;;
+        diagnose)
+            echo "当前配置 CTX=$CTX PCHUNK=$PCHUNK KV=$KV HOST_KV=$KV_HOST MTP=$MTP GAP=$MTP_GAP PREWARM=$PREWARM_NGRAM"
+            grep -E '^(MemAvailable|MemFree|SwapFree):' /proc/meminfo
+            prewarm_ngram stats
+            if is_running; then
+                echo "运行容器实际参数"
+                docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER_NAME" |
+                  grep -E '^(MODEL|CTX|KV|SLOTS|MTP|MMPROJ|G9_(KV_HOST|KV_SLOTS|PCHUNK|PLE|TUNE|MTP_GAP|MTP_VOCAB|GEMM_V3|MMQ_NC|CKPT_VRAM|SYS_CHECKPOINT|ATTN_NCH|QSA_QG|VISION_GPU|VISION_WHOLE|PF_MIN))=' | sort
+                docker exec "$CONTAINER_NAME" sha256sum /usr/local/bin/g9-server
+            else
+                echo "容器未运行"
+            fi ;;
         prewarm) prewarm_ngram 1 ;;
         64k|80k|128k|256k|512k)
             apply_preset "$1" || exit 1
@@ -867,7 +902,7 @@ else
             if [[ "${3:-}" == "restart" ]]; then start_server; fi
             ;;
         *)
-            echo "用法: $0 [start|stop|restart|status|logs|cmd|check|prewarm|64k|80k|128k|256k|512k|effort <档位>]"
+            echo "用法: $0 [start|stop|restart|status|logs|cmd|check|diagnose|prewarm|64k|80k|128k|256k|512k|effort <档位>]"
             echo "不带参数直接运行即可打开交互式菜单。"
             exit 1
             ;;

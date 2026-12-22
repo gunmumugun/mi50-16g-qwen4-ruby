@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================
-# 从官方 ghcr.io/g0ldd1/ruby-gfx906 镜像提取源码，打入
-# patches/*.patch（fit-16gb + vram-reclaim + weight-cache-drop），并在容器内用
+# 下载并校验 Ruby v2.2.0 源码，打入
+# patches/*.patch（fit-16gb + vision-whole + vision-z-logging + vram-reclaim + weight-cache-drop），并在容器内用
 # ROCm 7.14 + Ninja 编译出 bin/g9-server（无需宿主机安装 ROCm）。
 #
 # 可选环境变量：
@@ -20,9 +20,8 @@ IMAGE="${IMAGE:-$DEFAULT_IMAGE}"
 RUBY_PORTABLE="${RUBY_PORTABLE:-OFF}"
 PATCH_DIR="$REPO_DIR/patches"
 OUT_DIR="$REPO_DIR/bin"
-WORK_DIR="$REPO_DIR/tmp/ruby-src"
-
-mkdir -p "$OUT_DIR" "$WORK_DIR"
+mkdir -p "$OUT_DIR" "$REPO_DIR/tmp"
+WORK_DIR="$(mktemp -d "$REPO_DIR/tmp/ruby-src.XXXXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "[1/4] 检查镜像 $IMAGE ..."
@@ -30,12 +29,13 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     docker pull "$IMAGE"
 fi
 
-echo "[2/4] 从容器提取 /opt/ruby 源码..."
-rm -rf "$WORK_DIR"/*
-docker run --rm --entrypoint bash \
-    -v "$WORK_DIR:/out" \
-    "$IMAGE" -c "cp -a /opt/ruby/. /out/ && chown -R $(id -u):$(id -g) /out"
-
+echo "[2/4] 下载 Ruby v2.2.0，镜像只提供编译和运行环境..."
+(
+    cd "$WORK_DIR"
+    curl -fsSL --retry 3 https://codeload.github.com/G0ldd1/ruby-gfx906/tar.gz/refs/tags/v2.2.0 -o upstream.tgz
+    echo '785481111ec3a9bcc37f13d8ca2127ae76e86680c4fa1757a11218cc8a71dd38  upstream.tgz' | sha256sum -c -
+    tar xzf upstream.tgz --strip-components=1
+)
 echo "[3/4] 应用补丁 ($PATCH_DIR/*.patch)..."
 # 在容器内打补丁（镜像自带 patch，宿主机无需安装）；先 dry-run，上游源码变化时给出明确提示
 docker run --rm --entrypoint bash \
@@ -52,12 +52,12 @@ docker run --rm --entrypoint bash \
       fi
       for pf in \"\${patches[@]}\"; do
         echo \"  -> dry-run \$(basename \"\$pf\")\"
-        if ! patch -p1 --dry-run < \"\$pf\" >/dev/null; then
-          echo \"✖ 补丁无法应用：镜像内源码与 \$(basename \"\$pf\") 基线不一致（上游可能已更新）。\" >&2
+        if ! patch --fuzz=0 -p1 --dry-run < \"\$pf\" >/dev/null; then
+          echo \"✖ 补丁无法应用：上游源码与 \$(basename \"\$pf\") 基线不一致（上游可能已更新）。\" >&2
           echo '  请使用默认锁定的镜像 digest，或手动适配 patches/。' >&2
           exit 1
         fi
-        patch -p1 < \"\$pf\"
+        patch --fuzz=0 -p1 < \"\$pf\"
       done
       chown -R $(id -u):$(id -g) /work
     "
@@ -79,7 +79,7 @@ docker run --rm --entrypoint bash \
         -DCMAKE_PREFIX_PATH=/opt/rocm \
         -DRUBY_PORTABLE=${RUBY_PORTABLE} \
         -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx906 -DGPU_TARGETS=gfx906
-      ninja -C build g9-server
+      ninja -C build -j12 g9-server
       cp -f build/bin/g9-server /out/g9-server
       chown $(id -u):$(id -g) /out/g9-server
     "

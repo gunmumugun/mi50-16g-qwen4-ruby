@@ -9,3 +9,8 @@ Upstream licenses apply to these components.
 Model weights are distributed separately by their respective providers.
 See the model cards and licenses for Qwen, benthecarman, ISTA-DASLab,
 SC117 and Unsloth before using or redistributing their models.
+
+Ruby server source is pinned to G0ldd1/ruby-gfx906 v2.2.0.
+patches/vision-whole.patch is the proposed vision tokenization fix by
+Nequrim from https://github.com/G0ldd1/ruby-gfx906/issues/54.
+The optional BF16 projector is downloaded separately from benthecarman.

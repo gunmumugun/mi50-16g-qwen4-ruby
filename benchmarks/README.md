@@ -1,3 +1,7 @@
+# Ruby v1.3.0 测试
+
+[新版结果](v1.3.0.md) · [首段与吞吐排查](../docs/PERFORMANCE.md) · [图文切换测试](../docs/VISION.md)
+
 # 复测 v1.2.0
 
 [性能表和测试环境](README-performance.md) · [CSV](results.csv) · [JSON Lines](results.jsonl)

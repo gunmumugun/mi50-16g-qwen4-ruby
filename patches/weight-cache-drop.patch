@@ -1,17 +1,6 @@
---- a/src/core/gguf_file.h
-+++ b/src/core/gguf_file.h
-@@ -56,6 +56,8 @@ public:
-     const TensorInfo * find(const std::string & name) const;
-     const TensorInfo & at(const std::string & name) const;              // throws if missing
-     const uint8_t * data(const TensorInfo & t) const { return (t.file ? extra_[t.file - 1].map : map_) + t.offset; }
-+    // Drop page-aligned interior OS page cache for a tensor already copied to device memory.
-+    void release_tensor_cache(const TensorInfo & t) const;
- 
- private:
-     std::string key_(const std::string & k) const;
 --- a/src/core/gguf_file.cpp
 +++ b/src/core/gguf_file.cpp
-@@ -228,4 +228,17 @@ const TensorInfo & GGUFFile::at(const std::string & name) const {
+@@ -265,4 +265,17 @@
      return *t;
  }
  
@@ -29,17 +18,28 @@
 +}
 +
  } // namespace g9
+--- a/src/core/gguf_file.h
++++ b/src/core/gguf_file.h
+@@ -61,6 +61,8 @@
+     const TensorInfo * find(const std::string & name) const;
+     const TensorInfo & at(const std::string & name) const;              // throws if missing
+     const uint8_t * data(const TensorInfo & t) const { return (t.file ? extra_[t.file - 1].map : map_) + t.offset; }
++    // Drop page-aligned interior OS page cache for a tensor already copied to device memory.
++    void release_tensor_cache(const TensorInfo & t) const;
+ 
+ private:
+     std::string key_(const std::string & k) const;
 --- a/src/core/model.cpp
 +++ b/src/core/model.cpp
-@@ -1,6 +1,7 @@
- #include "model.h"
+@@ -2,6 +2,7 @@
  #include "repack.h"
+ #include "gemm.h"
  #include <chrono>
 +#include <cstdlib>
  #include <cstring>
  #include <stdexcept>
  
-@@ -100,6 +101,10 @@ void Weights::load(const GGUFFile & f, const std::function<bool(const TensorInfo
+@@ -101,6 +102,10 @@
          }
          uint8_t * d = arena_.as<uint8_t>() + it.off;
          G9_CK(hipMemcpy(d, h, it.bytes, hipMemcpyHostToDevice));

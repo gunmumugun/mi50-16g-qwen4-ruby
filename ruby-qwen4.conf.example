@@ -22,6 +22,8 @@ MTP_GAP="4"
 REASONING_EFFORT="xhigh"
 SLOTS="1"
 PLE_FILE="ple-Qwen4-35B-A3B-uncensored-IQ4_NL.gguf"
+# 可选视觉。运行 scripts/prepare-vision.sh 后改为 "mmproj-BF16.gguf"。
+MMPROJ=""
 TUNE_FILE="${REPO_DIR}/tune/qwen4-iq3xxs.tune"
 PREWARM_NGRAM="1"
 API_KEY=""

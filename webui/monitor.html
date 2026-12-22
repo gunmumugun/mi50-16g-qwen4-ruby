@@ -247,7 +247,7 @@
   <section class="table-card">
     <div class="table-title">
       <span>最近生成请求明细（精确实测）</span>
-      <span style="font-size:12px;color:var(--muted)" id="prefillAvg">平均 Prefill: -</span>
+      <span style="font-size:12px;color:var(--muted)" id="prefillAvg">启动以来平均 Prefill  -</span>
     </div>
     <table>
       <thead>
@@ -256,13 +256,14 @@
           <th>Decode 速度</th>
           <th>MTP 接受/周期</th>
           <th>Prefill 速度</th>
-          <th>首字延迟</th>
+          <th>预填充</th>
+          <th title="代理收到请求至首个非空思考、正文或工具增量，非流式留空">流式首段</th>
           <th>生成 Tokens</th>
           <th>新读 / 复用 Prompt</th>
         </tr>
       </thead>
       <tbody id="recentBody">
-        <tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无本次启动后的新请求，发一条消息即可看到明细</td></tr>
+        <tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无本次启动后的新请求，发一条消息即可看到明细</td></tr>
       </tbody>
     </table>
   </section>
@@ -365,7 +366,7 @@ function updateUI(payload) {
   $("sLastTps").textContent = d.last ? `${d.last.tps.toFixed(1)} t/s` : "-";
   $("sMtp").textContent = (d.last && d.last.mtp_acc != null) ? `+${d.last.mtp_acc.toFixed(2)}/cyc` : "-";
   $("sAvgTps").textContent = d.avg_tps ? `${d.avg_tps.toFixed(1)} t/s` : "-";
-  $("prefillAvg").textContent = `平均 Prefill: ${d.avg_prompt_tps ? d.avg_prompt_tps.toFixed(1) + " tok/s" : "-"}`;
+  $("prefillAvg").textContent = `启动以来平均 Prefill  ${d.avg_prompt_tps ? d.avg_prompt_tps.toFixed(1) + " tok/s" : "-"}`;
 
   // 2. GPU Usage
   const gpuPct = g.busy_pct != null ? g.busy_pct : 0;
@@ -441,7 +442,7 @@ function updateUI(payload) {
   // Recent requests table
   const tb = $("recentBody");
   if (!recent.length) {
-    tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted)">暂无本次启动后的新请求，发一条消息即可看到明细</td></tr>';
+    tb.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted)">暂无本次启动后的新请求，发一条消息即可看到明细</td></tr>';
   } else {
     tb.innerHTML = recent.map(r => {
       const tm = new Date(r.ts * 1000).toLocaleTimeString();
@@ -452,6 +453,7 @@ function updateUI(payload) {
         <td>${mtp}</td>
         <td>${r.prompt_tps > 0 ? r.prompt_tps.toFixed(1) + " tok/s" : "-"}</td>
         <td>${r.prompt_ms.toFixed(0)} ms</td>
+        <td>${r.first_ms == null ? "—" : r.first_ms.toFixed(0) + " ms"}</td>
         <td>${r.predicted_n}</td>
         <td>${r.prompt_n} / ${r.cache_n}</td>
       </tr>`;

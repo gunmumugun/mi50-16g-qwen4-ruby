@@ -147,7 +147,10 @@
     <section class="messages" id="messages"></section>
 
     <footer class="composer-wrap">
+      <div id="preview" hidden><img id="thumb" alt="待发送图片" style="height:64px;vertical-align:middle;border-radius:8px"> <button class="ctrl-btn" id="discard">移除</button></div>
       <div class="composer">
+        <button class="ctrl-btn" hidden id="attach" title="上传一张 PNG 或 JPEG，最大 4 MiB">图片</button>
+        <input type="file" hidden accept="image/png,image/jpeg" id="pick">
         <textarea id="inputBox" rows="1" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
         <button class="send-btn" id="sendBtn">发送</button>
       </div>
@@ -216,7 +219,10 @@ function renderMarkdown(src) {
   return text;
 }
 
-function saveChats() { localStorage.setItem(STORE_KEY, JSON.stringify(chats.slice(0, 40))); }
+function saveChats() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(chats.slice(0, 40))); }
+  catch { $("stHealth").textContent = "本地存储已满"; }
+}
 function currentChat() { return chats.find(c => c.id === activeId); }
 
 function ensureChat() {
@@ -239,6 +245,7 @@ function renderSidebar() {
   `).join("");
   el.querySelectorAll(".chat-item").forEach(item => {
     item.onclick = (e) => {
+      discardImage();
       if (e.target.dataset.del) {
         chats = chats.filter(x => x.id !== e.target.dataset.del);
         if (activeId === e.target.dataset.del) activeId = chats[0]?.id || null;
@@ -254,18 +261,18 @@ function renderMessages() {
   const box = $("messages");
   const chat = currentChat();
   if (!chat || !chat.messages.length) {
-    box.innerHTML = `<div class="empty"><h2>Ruby · Qwen4-35B-A3B (16GB MI50)</h2><p>已直连本地 Ruby 推理引擎（256K 内存 KV · MTP=3 · ~120–135 tok/s）。<br/>直接发消息即可开始对话，支持流式思考过程折叠与实时速度监控。</p></div>`;
+    box.innerHTML = `<div class="empty"><h2>Ruby · Qwen4-35B-A3B (16GB MI50)</h2><p>已直连本地 Ruby 推理引擎。<br/>直接发消息即可开始对话，支持流式思考过程折叠与实时速度监控。</p></div>`;
     return;
   }
   box.innerHTML = chat.messages.map((m, idx) => {
     if (m.role === "user") {
-      return `<div class="msg user"><div class="bubble">${esc(m.content)}</div></div>`;
+      return `<div class="msg user"><div class="bubble">${images.has(m) ? `<img alt="已发送图片" style="display:block;max-width:100%;max-height:180px" src="${esc(images.get(m))}">` : m.hasImage ? "［图片未保存］" : ""}${esc(m.content)}</div></div>`;
     }
     const thinkHtml = m.reasoning
       ? `<details class="think" ${m.streaming && !m.content ? 'open' : ''}><summary>思考过程${m.streaming && !m.content ? '（思考中...）' : `（${m.reasoning.length} 字）`}</summary><pre class="think-body">${esc(m.reasoning)}</pre></details>`
       : "";
     const metaHtml = m.meta
-      ? `<div class="meta"><span class="spd">${m.meta.tps ? m.meta.tps.toFixed(1) + ' tok/s' : ''}</span>${m.meta.mtp ? `<span>MTP +${m.meta.mtp.toFixed(2)}/cyc</span>` : ''}${m.meta.promptMs ? `<span>首字 ${m.meta.promptMs.toFixed(0)} ms</span>` : ''}${m.meta.tokens ? `<span>${m.meta.tokens} tokens</span>` : ''}</div>`
+      ? `<div class="meta"><span class="spd">${m.meta.tps ? m.meta.tps.toFixed(1) + ' tok/s' : ''}</span>${m.meta.mtp ? `<span>MTP +${m.meta.mtp.toFixed(2)}/cyc</span>` : ''}${m.firstMs ? `<span>首段 ${m.firstMs.toFixed(0)} ms</span>` : ''}${m.meta.fresh != null ? `<span>新读 ${m.meta.fresh} · 复用 ${m.meta.cache || 0}</span>` : ''}${m.meta.promptMs ? `<span>预填充 ${m.meta.promptMs.toFixed(0)} ms</span>` : ''}${m.meta.tokens ? `<span>${m.meta.tokens} tokens</span>` : ''}</div>`
       : "";
     return `<div class="msg assistant" data-idx="${idx}"><div class="bubble">${thinkHtml}<div class="md">${renderMarkdown(m.content || (m.streaming ? "" : "（空回复）"))}</div></div>${metaHtml}</div>`;
   }).join("");
@@ -298,6 +305,7 @@ async function pollStatus() {
     }
     if (cfgRes && cfgRes.ok) {
       const cfg = await cfgRes.json();
+      $("attach").hidden = !cfg.vision;
       const eff = cfg.reasoning_effort || "default";
       $("stEffort").textContent = eff;
       const optDef = $("optEffort").options[0];
@@ -320,16 +328,49 @@ async function pollStatus() {
   }
 }
 
+// Keep images in this tab only. Reuse the identical URL for turns in this conversation.
+const images = new WeakMap();
+let pendingImage = "", pickId = 0;
+function discardImage() {
+  ++pickId;
+  pendingImage = "";
+  $("pick").value = "";
+  $("thumb").removeAttribute("src");
+  $("preview").hidden = true;
+}
+$("discard").onclick = discardImage;
+$("attach").onclick = () => $("pick").click();
+$("pick").onchange = () => {
+  const file = $("pick").files[0];
+  if (!file) return;
+  discardImage();
+  const id = pickId;
+  if (!["image/png","image/jpeg"].includes(file.type) || file.size > 4194304) {
+    alert("请选择 4 MiB 以内的 PNG 或 JPEG。"); return;
+  }
+  const reader = new FileReader();
+  reader.onerror = () => alert("图片读取失败");
+  reader.onload = () => {
+    if (id !== pickId) return;
+    pendingImage = reader.result;
+    $("thumb").src = pendingImage;
+    $("preview").hidden = false;
+  };
+  reader.readAsDataURL(file);
+};
 async function sendMessage(isRegen = false) {
   if (abortCtrl) { abortCtrl.abort(); return; }
   const input = $("inputBox");
   const chat = ensureChat();
   if (!isRegen) {
-    const text = input.value.trim();
+    const text = input.value.trim() || (pendingImage ? "请描述这张图片。" : "");
     if (!text) return;
     input.value = ""; input.style.height = "auto";
     if (!chat.messages.length) chat.title = text.slice(0, 26);
-    chat.messages.push({ role: "user", content: text });
+    const user = {role:"user", content:text, hasImage:!!pendingImage};
+    if (pendingImage) images.set(user, pendingImage);
+    chat.messages.push(user);
+    discardImage();
   } else {
     if (!chat.messages.length) return;
   }
@@ -341,7 +382,12 @@ async function sendMessage(isRegen = false) {
   const sysPrompt = (localStorage.getItem(SYS_KEY) || "").trim();
   if (sysPrompt) reqMsgs.push({ role: "system", content: sysPrompt });
   for (const m of chat.messages.slice(0, -1)) {
-    reqMsgs.push({ role: m.role, content: m.content });
+    const msg = { role: m.role, content: m.content };
+    if (m.role === "assistant" && m.reasoning) msg.reasoning_content = m.reasoning;
+    if (images.has(m)) msg.content = [{type:"text", text:m.content},
+      {type:"image_url", image_url:{url:images.get(m)}}];
+    else if (m.hasImage) msg.content += " [image omitted]";
+    reqMsgs.push(msg);
   }
 
   const payload = {
@@ -389,6 +435,10 @@ async function sendMessage(isRegen = false) {
           const obj = JSON.parse(dataStr);
           const delta = obj.choices?.[0]?.delta;
           if (delta) {
+            if (!assistantMsg.firstMs && (delta.reasoning_content || delta.content)) {
+              assistantMsg.firstMs = performance.now() - t0;
+              lastRender = -Infinity;
+            }
             if (delta.reasoning_content) assistantMsg.reasoning += delta.reasoning_content;
             if (delta.content) assistantMsg.content += delta.content;
           }
@@ -397,6 +447,7 @@ async function sendMessage(isRegen = false) {
               tps: obj.timings.predicted_per_second,
               mtp: obj.timings.draft_accepted_per_cycle,
               promptMs: obj.timings.prompt_ms,
+              cache: obj.timings.cache_n, fresh: obj.timings.prompt_n,
               tokens: obj.timings.predicted_n,
             };
           }
@@ -412,7 +463,7 @@ async function sendMessage(isRegen = false) {
   } finally {
     assistantMsg.streaming = false;
     if (!assistantMsg.meta && assistantMsg.content) {
-      assistantMsg.meta = { promptMs: performance.now() - t0 };
+      assistantMsg.meta = {};
     }
     abortCtrl = null;
     btn.textContent = "发送"; btn.classList.remove("stop");
@@ -422,6 +473,7 @@ async function sendMessage(isRegen = false) {
 
 $("sendBtn").onclick = () => sendMessage();
 $("newChatBtn").onclick = () => {
+  discardImage();
   if (abortCtrl) abortCtrl.abort();
   const c = { id: Date.now().toString(36), title: "新对话", messages: [] };
   chats.unshift(c); activeId = c.id; saveChats(); renderSidebar(); renderMessages(); $("inputBox").focus();

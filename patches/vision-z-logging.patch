@@ -1,0 +1,21 @@
+--- a/src/text/vision.cpp
++++ b/src/text/vision.cpp
+@@ -4,6 +4,7 @@
+ #include "common.h"
+ #include "llama.h"
+ #include <cstdlib>
++#include <cstdio>
+ #include "mtmd.h"
+ #include "mtmd-helper.h"
+ #include "hash/hash.h"
+@@ -21,6 +22,10 @@
+ Vision::Vision(const std::string & mmproj, const Text & tx, int n_threads) : Vision(mmproj, tx.model(), n_threads) {}
+ 
+ Vision::Vision(const std::string & mmproj, llama_model * model, int n_threads) {
++    // mtmd's default debug logger prints each text part of the conversation.
++    mtmd_helper_log_set([](ggml_log_level level, const char * line, void *) {
++        if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) std::fputs(line, stderr);
++    }, nullptr);
+     mtmd_context_params mp = mtmd_context_params_default();
+     encoder_backend_ = configure_vision_backend(mp, mmproj);
+     mp.n_threads = n_threads > 0 ? n_threads : (int) std::max(1u, std::thread::hardware_concurrency());
