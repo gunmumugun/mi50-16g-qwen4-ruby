@@ -1,0 +1,56 @@
+name: Publish v1.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v1.3.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'gunmumugun/mi50-16g-qwen4-ruby' && github.event.before == '3eaacd0dc33c546c22a8fbeb4b69c0b88dfc8859'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve the verified binary delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/gunmumugun/mi50-16g-qwen4-ruby/git/blobs/55fdc4ea6bbf7da6ef7fbd3bce733b3d99cc6432" --jq .content | base64 -d >> update.zst
+          gh api "repos/gunmumugun/mi50-16g-qwen4-ruby/git/blobs/f13388a20b1a3b9e59c61c085d0a8b0dd4a51d91" --jq .content | base64 -d >> update.zst
+          gh api "repos/gunmumugun/mi50-16g-qwen4-ruby/git/blobs/2d08a9e56cd17cb20ac2a653d3c0a16ce558ef86" --jq .content | base64 -d >> update.zst
+          echo 'f41591612810f4eff177b8436780739f797390495e0e684a0203e2f6e6f15201  update.zst' | sha256sum -c -
+      - name: Reconstruct and verify the full g9-server asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/gunmumugun/mi50-16g-qwen4-ruby/releases/download/v1.2.0/g9-server" -o base
+          echo '3ba881a6109892f87f8188dc9424423d213bc2422a47f7b2e721115923e00dde  base' | sha256sum -c -
+          zstd -d --long=28 --patch-from=base update.zst -o g9-server
+          echo 'ef0daf285bc2a6182b1ca40e4d218f692f6b722a608ceff1c467ea3109acf2f4  g9-server' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat > notes.md <<'NOTES'
+          ## Ruby 2.2.0 · 可选图片输入
+
+          保留 v1.2.0 的推荐模型、256K Host-KV 和 GSQ-RCO 独立配置。默认纯文本，可按需下载约 903 MB 的 BF16 投影文件，使用内置网页或 OpenAI 兼容 API 发图。图片在 CPU 编码。
+
+          - 更新到 [Ruby v2.2.0](https://github.com/G0ldd1/ruby-gfx906/releases/tag/v2.2.0)，包含 [#48](https://github.com/G0ldd1/ruby-gfx906/issues/48) 工具历史回放修复。用推荐模型运行上游语法测试，52 项通过。
+          - 单独集成 Nequrim 在 [#54](https://github.com/G0ldd1/ruby-gfx906/issues/54) 提供的连续分词补丁，避免在文本、图片与后续文本间切换时因分词差异重读整段历史。关闭视觉库的正文调试输出。
+          - 内置网页回传思考历史。监控分开显示预填充与实际流式首段。新增 diagnose 检查实际参数与 PLE 驻留量，调整预热的内存判断。
+
+          在单卡 Radeon Pro VII 16GB 上用同一份 Ruby 2.2.0 二进制切换补丁。插图这轮预填充从 5588.8 降至 237.3 ms，下一轮用占位文本替换图片，从 5578.9 降至 165.6 ms。分别复用 5543 和 5525 个 token，开启后图片轮端到端耗时 910 ms。每组各测一次，不代表所有图片或相对 v1.2.0 的加速幅度。
+
+          ## 安装与升级
+
+          请同时更新源码、WebUI 和 g9-server。下载 Source code，将完整 g9-server 和 SHA256SUMS 放入 bin 目录并校验。已转换的推荐模型和 PLE 可原样复用。需要看图时运行 `./scripts/prepare-vision.sh`，在配置里设置 `MMPROJ="mmproj-BF16.gguf"` 后预检并重启。
+
+          [安装说明](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.3.0/README.md) · [图片输入](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.3.0/docs/VISION.md) · [速度排查](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.3.0/docs/PERFORMANCE.md) · [本版实测](https://github.com/gunmumugun/mi50-16g-qwen4-ruby/blob/v1.3.0/benchmarks/v1.3.0.md)
+          NOTES
+      - name: Publish verified assets on the source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.3.0 g9-server SHA256SUMS \
+            --repo "gunmumugun/mi50-16g-qwen4-ruby" --target 1eb0335883819c932b4386794dedbd3914eba95b \
+            --title 'v1.3.0 · 推荐 / Recommended ｜ Ruby 2.2.0，支持图片输入，修复图文切换整段重读' --notes-file notes.md --latest
